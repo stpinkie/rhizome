@@ -297,9 +297,9 @@ browser, and overstated/understated counts):
    `!economy` stubs). Build + vet + affected tests green under both
    tag sets.
 4. Trim `.todo.md` to bucket A — **DONE** (B sections collapsed to
-   parked notes; Tracks 132/136 kept as parked open items). Remaining:
-   rewrite README; add `ROADMAP.md` whose single milestone is the
-   two-node E2E demo.
+   parked notes; Tracks 132/136 kept as parked open items). README
+   rewritten bucket-A-only and `ROADMAP.md` reduced to the single
+   two-node lease/resume milestone — **DONE** (`df37c235`).
 5. Only after green: `git push origin aligned:main` — fast-forward, since
    `main` never moved. (Fork: 1 star, zero external consumers — repointing
    costs nobody anything.)
