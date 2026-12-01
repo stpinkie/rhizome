@@ -277,7 +277,7 @@ type Mesh struct {
 	// econSettler is the close-out rail (Track 143 web3 backend) —
 	// injected by the daemon when settle_backend=web3; nil leaves web3
 	// offers rejected and EconomySettleWeb3 erroring.
-	econSettler econ.Settler
+	econSettler econ.Settler //nolint:unused // written only under -tags economy
 	// inflight is the payer-side crash journal for web3 close-out —
 	// records are written before any payment submission so a restart
 	// resumes instead of double-paying.
@@ -285,13 +285,13 @@ type Mesh struct {
 	// settleDrive serializes journal-record drives between the watcher
 	// and synchronous settle calls (one driver per record at a time).
 	settleDrive   map[string]bool
-	settleDriveMu sync.Mutex
+	settleDriveMu sync.Mutex //nolint:unused // contended only under -tags economy
 
 	// overdueNotified dedupes the per-epoch overdue penalty beyond the
 	// bounded score Outcomes list — an evicted ref must not re-arm the
 	// penalty while the same debt epoch stays unpaid.
 	overdueNotified   map[string]time.Time
-	overdueNotifiedMu sync.Mutex
+	overdueNotifiedMu sync.Mutex //nolint:unused // contended only under -tags economy
 }
 
 // maxEconSent bounds the caller-side negotiated-terms journal.

@@ -13,10 +13,9 @@ import (
 // `economy` build tag (ALIGNMENT.md §3).
 func NewEconomyCommand() *cobra.Command {
 	return &cobra.Command{
-		Use:    "economy",
-		Short:  "Paired-settlement ledger verbs (requires -tags economy)",
-		Hidden: true,
-		Args:   cobra.NoArgs,
+		Use:   "economy",
+		Short: "Paired-settlement ledger verbs (requires -tags economy)",
+		Args:  cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, args []string) error {
 			return fmt.Errorf("network economy requires building with -tags economy")
 		},
