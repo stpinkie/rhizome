@@ -40,22 +40,12 @@ not others.
 | `workspace` | Files under the agent workspace (`pkg/tools/fs` writes) | **Fence hard** + reconcile | Primary user state; content conflicts already handled by `pkg/rhizome/merge` three-way + git commits |
 | `config` | `~/.rhizome` config mutations | **Fence hard** | Small, rare, must not fork |
 | `signing` | `pkg/web3` pending-approval queue + `ExecuteApproved` | **Fence hard** | Money-adjacent; stale-epoch signing is the worst case. L1 nonce is final arbiter but we reject before broadcast |
-| `activity` | `mesh-activity.jsonl`, `mesh-audit.jsonl` trails | **Fence hard** | `[DECIDED]` full lease for uniformity — see note below |
-| `chat` | Conversational surface state (channel sessions, pending prompts) | **Fence hard** | `[DECIDED]` full lease for uniformity — see note below |
 | `tasks` | Mesh agent-task acceptance (`/rhizome/agent-task`) | **Fence hard** | `[DECIDED]` — tasks gated too: executor rejects tasks unless it holds the `tasks` lease (or the task's target scope) |
 | `blackboard`/`swarm` | Swarm shared context, offers, runs | **Out of scope v1** | Ephemeral, swarm-scoped, already has its own coordinator epoch — do not double-lease |
+| — (dropped) | `activity`, `chat` scopes | **Removed** | `activity` is a *derived projection* of already-fenced events — gating it would double-commit forensic data. `chat` sessions are per-device state pending the session-home model (§14). Neither is authoritative shared state in v1 |
 
 "Fence hard" = only the current epoch-holder may commit writes; stale-epoch
 writes are rejected on arrival and at self-check before signing.
-
-`[DECIDED]` `activity`/`chat` take **full leases** rather than chain-only
-append logs — one mechanism for every scope, simpler mental model. The cost
-is honest and accepted: during a partition the minority cannot append to
-these scopes until healing (they stall, they don't fork). This matches the
-ROADMAP honest-limits line — "a partitioned minority may stall writes until
-healing." If that trade-off proves wrong in practice, chain-only append is
-the documented downgrade path: drop the lease, keep HLC-stamped self-signed
-entries, reconcile by merge.
 
 ## 3. Lease mechanics
 
@@ -384,9 +374,11 @@ remains is pure implementation per §13.
    through the existing failover path.
 5. Surface forwarding (`ForwardWrite`) in gateway/CLI. **DONE**
    (`39efd53c`) — `leasenet/forward.go`, holder-side epoch+sender-signature
-   verification, executor registry; fs_write/config_save forwarded,
-   signing stays local-only (result can't return through the error-only
-   gate — documented v1 limitation).
+   verification, executor registry; fs_write/config_save forwarded.
+   Signing forwarding landed later (`03ae928c`): the full `PendingEntry`
+   rides the payload, the holder mirrors it into its queue
+   (`ExecuteForwarded`, idempotent via `ErrPendingIDExists`) and executes
+   with seed-derived keys.
 6. `swarm.Epoch` → `CoordinatorEpoch` rename (wire tag unchanged).
    **DONE** (`1577bcf7`).
 7. Demo script + recorded run. **DONE** (`1e5cbc6d`) —
@@ -394,3 +386,63 @@ remains is pure implementation per §13.
    ≤ N=20s, epoch advancement, post-restart convergence, contiguous
    chain seqs — all checks passing. Caught and fixed two real bugs:
    `NewTransport` self-attach and daemon `transport.Start` goroutine.
+
+## 14. Write-surface audit & session-home (v1 gap closure)
+
+Audit of every local write surface against the four v1 scopes
+(`workspace`, `config`, `signing`, `tasks`). "Gated" = calls
+`leasegate.Check` (or the `tasks` admission check) before mutating.
+
+### Gated — fence-hard
+
+| Surface | Scope | Forward executor |
+|---|---|---|
+| `hostFs`/`sandboxFs` writes (`pkg/tools/fs`) | `workspace` | live — path+bytes applied on holder |
+| `config.SaveConfig` → `.security.yml` | `config` | live — config JSON applied on holder |
+| `PendingStore.ExecuteApproved` (`pkg/web3`) | `signing` | live — full `PendingEntry` mirrored + executed (`03ae928c`) |
+| Agent-task submit/dispatch (`pkg/rhizome/mesh`) | `tasks` | n/a — admission gate, `no_lease:` failover class |
+
+### Deliberately ungated — derived or local-only
+
+| Surface | Why ungated |
+|---|---|
+| `mesh-activity.jsonl` | Derived projection of already-fenced `mesh.*`/`swarm.*`/`web3.*` events — gating would double-commit forensic data |
+| `mesh-audit.jsonl` | Append-only forensic trail; local evidence, not shared authoritative state |
+| `pkg/session` chat JSONL | Per-device session state — see session-home below |
+| `<home>/blobs` blob store | Content-addressed; integrity is the hash, availability is per-node cache |
+| `PendingStore.Submit`/`Resolve` | Queue admission, not execution — the money-moving act (`ExecuteApproved`) is gated; approve/reject are local policy decisions |
+| `keys.json`, `node.json`, seed vault | Local secrets under `RHIZOME_HOME` — never shared state; seed-derived keys make holder execution possible without replication |
+| Swarm blackboard/offers/runs | Declared out of v1 (§2) — own coordinator epoch already |
+
+### Session-home model `[NEXT MILESTONE — design only]`
+
+Chat/session state is per-device today, which is why the `chat` scope was
+dropped. The agreed direction: **sessions have a home device** — the node
+that owns the session's authoritative history. "Follow chat" migrates the
+home (copy session files to the new home, update a replicated pointer);
+reads can come from any replica but appends only at home. This gives chat
+a single-writer property without a full lease — the home pointer itself
+can ride the `workspace`/`config`-class fencing or a lightweight session
+registry. To be designed and built as the next milestone after v1 gap
+closure; not part of this document's build order.
+
+### Signing replication notes (as built)
+
+- `ExecuteApproved` marshals the full `PendingEntry` as the gate payload;
+  `GateFor` forwards it to the `signing` holder; the holder's executor
+  (`daemon/lease_signing.go`) calls `PendingStore.ExecuteForwarded`, which
+  mirrors the entry (Submit → Resolve approve under
+  `resolved_by="lease-forward:<peer>"`) then executes via the shared
+  `executeEntry` core.
+- **Idempotency**: replayed forwards hit `ErrPendingIDExists` and return
+  the recorded outcome — the double-broadcast guard on the money path.
+  A crash between approve and complete resumes on replay (entry still
+  `StatusApproved`).
+- **Keys**: web3 wallets derive from the BIP39 seed (WS2,
+  `pkg/web3/bip32.go`, BIP44 `m/44'/60'/0'/0/<i>`) — same-mnemonic devices
+  hold identical keys, so no secret crosses the wire.
+- **Honest limits**: the sender asserts `StatusApproved` — approval
+  trust is the honest-peer model, not cryptographic delegation. A
+  daemonless CLI `ExecuteApproved` bypasses the gate entirely (the gate
+  is process-wide in the daemon); mesh-enabled signing should go through
+  the daemon surfaces.

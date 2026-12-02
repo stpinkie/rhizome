@@ -12,6 +12,11 @@ set -euo pipefail
 # Runs two daemons on one machine with separate RHIZOME_HOME dirs — the
 # same script works across two machines by splitting the node setup.
 # Requires: go toolchain, bash.
+#
+# ForwardWrite coverage lives in Go tests (the headless daemon exposes
+# no scriptable gated-write surface): pkg/rhizome/leasenet forward tests
+# (reaches-holder, stale-epoch reject), pkg/web3 ExecuteForwarded
+# idempotency, cmd/rhizome/internal/daemon signingForwardExecutor.
 
 N_SECONDS=20
 LEASE_TTL_NS=8000000000    # 8s
