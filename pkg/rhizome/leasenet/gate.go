@@ -46,7 +46,5 @@ const (
 	ScopeWorkspace = lease.ScopeWorkspace
 	ScopeConfig    = lease.ScopeConfig
 	ScopeSigning   = lease.ScopeSigning
-	ScopeActivity  = lease.ScopeActivity
-	ScopeChat      = lease.ScopeChat
 	ScopeTasks     = lease.ScopeTasks
 )

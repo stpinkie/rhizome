@@ -15,21 +15,21 @@ import (
 )
 
 // Lease scope identifiers — one independent lease per authoritative
-// datatype (design §2). Swarm/blackboard state is deliberately absent.
+// datatype (design §2). Activity/chat are deliberately absent: the
+// activity feed is a derived projection of already-fenced events and
+// chat sessions are per-device state (session-home model is future
+// work). Swarm/blackboard state is likewise out of v1 scope.
 const (
 	ScopeWorkspace = "workspace"
 	ScopeConfig    = "config"
 	ScopeSigning   = "signing"
-	ScopeActivity  = "activity"
-	ScopeChat      = "chat"
 	ScopeTasks     = "tasks"
 )
 
 // Scopes returns the default set of lease scopes in stable order.
 func Scopes() []string {
 	return []string{
-		ScopeWorkspace, ScopeConfig, ScopeSigning,
-		ScopeActivity, ScopeChat, ScopeTasks,
+		ScopeWorkspace, ScopeConfig, ScopeSigning, ScopeTasks,
 	}
 }
 

@@ -94,8 +94,8 @@ func TestChainAddRemoteMerge(t *testing.T) {
 	privA, pubA := testKey(t)
 	privB, _ := testKey(t)
 
-	a, _ := OpenStore(dirA, ScopeChat, 0, 0)
-	b, _ := OpenStore(dirB, ScopeChat, 0, 0)
+	a, _ := OpenStore(dirA, ScopeTasks, 0, 0)
+	b, _ := OpenStore(dirB, ScopeTasks, 0, 0)
 
 	// A appends 3, B appends 2 independently (simulating pre-sync state).
 	appendN(t, a, privA, 3, 1)
@@ -109,7 +109,7 @@ func TestChainAddRemoteMerge(t *testing.T) {
 
 	// Clean case: C starts empty, merges A's chain in order.
 	dirC := t.TempDir()
-	c, _ := OpenStore(dirC, ScopeChat, 0, 0)
+	c, _ := OpenStore(dirC, ScopeTasks, 0, 0)
 	for _, e := range a.Entries() {
 		if err := c.AddRemote(e, pubA); err != nil {
 			t.Fatalf("add remote seq %d: %v", e.Seq, err)

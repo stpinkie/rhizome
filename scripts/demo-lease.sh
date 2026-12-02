@@ -16,7 +16,7 @@ set -euo pipefail
 N_SECONDS=20
 LEASE_TTL_NS=8000000000    # 8s
 LEASE_HEARTBEAT_NS=2000000000 # 2s
-SCOPES="workspace config signing activity chat tasks"
+SCOPES="workspace config signing tasks"
 
 # Git Bash/MSYS rewrites "/ip4/..." args as Windows paths — disable
 # conversion so libp2p multiaddrs survive intact.
@@ -173,7 +173,7 @@ fi
 if ! wait_holders "${B_HOME}" "${A_PEER}" 15; then
   cat "${B_LOG}" >&2; fail "B did not observe A's leases"
 fi
-pass "all 6 scopes held by A on both nodes"
+pass "all 4 scopes held by A on both nodes"
 
 echo "[4] kill -9 lease-holder A"
 kill -9 "${A_PID}" 2>/dev/null || true

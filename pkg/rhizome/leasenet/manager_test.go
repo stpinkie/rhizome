@@ -166,13 +166,13 @@ func TestAcquireRaceResolvesDeterministically(t *testing.T) {
 
 	// Simultaneous genesis campaigns — records converge to one winner.
 	done := make(chan struct{}, 2)
-	go func() { _, _, _ = mA.Acquire(lease.ScopeChat); done <- struct{}{} }()
-	go func() { _, _, _ = mB.Acquire(lease.ScopeChat); done <- struct{}{} }()
+	go func() { _, _, _ = mA.Acquire(lease.ScopeTasks); done <- struct{}{} }()
+	go func() { _, _, _ = mB.Acquire(lease.ScopeTasks); done <- struct{}{} }()
 	<-done
 	<-done
 
 	waitFor(t, "converged record", func() bool {
-		ra, rb := mA.Record(lease.ScopeChat), mB.Record(lease.ScopeChat)
+		ra, rb := mA.Record(lease.ScopeTasks), mB.Record(lease.ScopeTasks)
 		return ra != nil && rb != nil &&
 			ra.Holder == rb.Holder && ra.Epoch == rb.Epoch && ra.Hash() == rb.Hash()
 	})
