@@ -17,23 +17,24 @@ import (
 	"github.com/stpinkie/rhizome/pkg/rhizome/leasegate"
 	"github.com/stpinkie/rhizome/pkg/rhizome/leasenet"
 	"github.com/stpinkie/rhizome/pkg/rhizome/network"
+	"github.com/stpinkie/rhizome/pkg/web3"
 )
 
 // startLeaseAuthority brings up the A2 lease layer (docs/design/
 // lease-resume.md): lease key derivation, record/chain persistence under
 // <home>/lease, the /rhizome/lease/1.0.0 transport, the renew+campaign
-// loop, the process-wide write gate, and ForwardWrite executors for the
-// scopes whose mutations can be applied remotely (workspace fs, config).
-// Signing stays local-only in v1 — its result payload cannot return
-// through the error-only gate.
+// loop, the process-wide write gate, and ForwardWrite executors for
+// workspace fs, config saves, and signing (full entry replication — the
+// holder mirrors it into its queue and executes with seed-derived keys).
 func startLeaseAuthority(
 	ctx context.Context,
 	node *network.Node,
 	derived *identity.Derived,
 	home string,
 	workspace string,
-	lc config.MeshLeaseConfig,
+	cfg *config.Config,
 ) error {
+	lc := cfg.Mesh.Lease
 	priv, pub, err := lease.DeriveKey(derived.PrivateKey)
 	if err != nil {
 		return fmt.Errorf("derive lease key: %w", err)
@@ -100,6 +101,16 @@ func startLeaseAuthority(
 		}
 		return json.Marshal(map[string]string{"saved": internal.GetConfigPath()})
 	})
+
+	// Signing executor — signing replication (WS4): the forwarded payload
+	// is the full PendingEntry; the holder mirrors it into its queue and
+	// executes with its seed-derived wallet keys.
+	stack, err := web3.OpenSigningStack(home, &cfg.Tools.Web3.Signing)
+	if err != nil {
+		return fmt.Errorf("web3 signing stack: %w", err)
+	}
+	mgr.RegisterForwarder(
+		lease.ScopeSigning, signingForwardExecutor(stack, web3.NewProvider(cfg)))
 
 	leasegate.Install(leasenet.GateFor(mgr))
 	go mgr.Run(ctx)
