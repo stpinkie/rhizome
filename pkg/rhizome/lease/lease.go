@@ -43,10 +43,11 @@ type LeaseRecord struct {
 	Scope      string `json:"scope"`
 	Holder     string `json:"holder"` // peer ID of the epoch holder
 	Epoch      uint64 `json:"epoch"`
-	IssuedAt   int64  `json:"issued_at"`   // unix seconds
-	ExpiresAt  int64  `json:"expires_at"`  // unix seconds
-	PrevRecord string `json:"prev_record"` // hash of prior record, "" for genesis
-	Signature  string `json:"signature"`   // hex ed25519 over canonicalSignedRecord
+	IssuedAt   int64  `json:"issued_at"`          // unix seconds
+	ExpiresAt  int64  `json:"expires_at"`         // unix seconds
+	PrevRecord string `json:"prev_record"`        // hash of prior record, "" for genesis
+	Released   bool   `json:"released,omitempty"` // voluntary step-down; epoch still counts
+	Signature  string `json:"signature"`          // hex ed25519 over canonicalSignedRecord
 }
 
 // canonicalSignedRecord returns the record with Signature cleared, for
@@ -114,5 +115,5 @@ func (a *LeaseRecord) Newer(b *LeaseRecord) bool {
 
 // ValidAt reports whether the record's lease is unexpired at unix time now.
 func (r *LeaseRecord) ValidAt(now int64) bool {
-	return now < r.ExpiresAt
+	return !r.Released && now < r.ExpiresAt
 }

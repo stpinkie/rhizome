@@ -22,7 +22,14 @@ func mustJSON(t *testing.T, v any) string {
 func appendN(t *testing.T, s *Store, priv ed25519.PrivateKey, n int, epoch uint64) {
 	t.Helper()
 	for i := 0; i < n; i++ {
-		if _, err := s.Append("write", "deadbeef", epoch, HLC{PhysicalMs: int64(i), NodeID: "n1"}, priv); err != nil {
+		if _, err := s.Append(
+			"peer-a",
+			"write",
+			"deadbeef",
+			epoch,
+			HLC{PhysicalMs: int64(i), NodeID: "n1"},
+			priv,
+		); err != nil {
 			t.Fatalf("append %d: %v", i, err)
 		}
 	}
@@ -70,14 +77,14 @@ func TestChainStaleEpochRejected(t *testing.T) {
 	appendN(t, s, priv, 2, 3)
 
 	// Epoch regression rejected.
-	if _, err := s.Append("write", "x", 2, HLC{}, priv); !errors.Is(err, ErrStaleEpoch) {
+	if _, err := s.Append("peer-a", "write", "x", 2, HLC{}, priv); !errors.Is(err, ErrStaleEpoch) {
 		t.Fatalf("want ErrStaleEpoch, got %v", err)
 	}
 	// Same epoch fine, higher epoch fine.
-	if _, err := s.Append("write", "x", 3, HLC{}, priv); err != nil {
+	if _, err := s.Append("peer-a", "write", "x", 3, HLC{}, priv); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := s.Append("write", "x", 4, HLC{}, priv); err != nil {
+	if _, err := s.Append("peer-a", "write", "x", 4, HLC{}, priv); err != nil {
 		t.Fatal(err)
 	}
 }

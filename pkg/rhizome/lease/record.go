@@ -77,17 +77,27 @@ func AcceptRecord(dir, scope string, r *LeaseRecord) (*LeaseRecord, error) {
 	if existing.Newer(r) || r.Hash() == existing.Hash() {
 		return existing, nil
 	}
-	// Equal epoch, equal holder: a renewal legitimately extends ExpiresAt
-	// under the same epoch. Accept strictly-later expiry; identical expiry
-	// with different content is fork evidence.
+	// Equal epoch, equal holder — lineage updates only:
+	//   release: Released flips false→true (un-release is impossible
+	//            at the same epoch; re-acquisition needs epoch+1)
+	//   renewal: later ExpiresAt, or same ExpiresAt when properly chained
+	//            (PrevRecord = hash of the stored record) with a newer
+	//            IssuedAt — covers sub-second renewals where second-
+	//            granularity expiry can't advance
+	// Anything else at the same epoch+holder is fork evidence.
 	if r.Epoch == existing.Epoch && r.Holder == existing.Holder {
+		chained := r.PrevRecord == existing.Hash()
+		renewal := !r.Released && !existing.Released &&
+			(r.ExpiresAt > existing.ExpiresAt ||
+				(r.ExpiresAt == existing.ExpiresAt && chained && r.IssuedAt >= existing.IssuedAt))
+		release := r.Released && !existing.Released
 		switch {
-		case r.ExpiresAt > existing.ExpiresAt:
+		case release || renewal:
 			if err := SaveRecord(dir, scope, r); err != nil {
 				return nil, err
 			}
 			return r, nil
-		case r.ExpiresAt == existing.ExpiresAt:
+		case r.ExpiresAt == existing.ExpiresAt && r.Released == existing.Released && !chained:
 			return nil, ErrRecordRegression
 		default:
 			return existing, nil

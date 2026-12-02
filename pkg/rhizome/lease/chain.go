@@ -16,8 +16,9 @@ type ChainEntry struct {
 	Seq         uint64 `json:"seq"`
 	HLC         HLC    `json:"hlc"`
 	Scope       string `json:"scope"`
-	Epoch       uint64 `json:"epoch"` // lease epoch under which it was accepted
-	Op          string `json:"op"`    // "write", "config_set", "sign_request", …
+	Epoch       uint64 `json:"epoch"`  // lease epoch under which it was accepted
+	Signer      string `json:"signer"` // peer ID of the signing holder — resolves which lease pubkey verifies
+	Op          string `json:"op"`     // "write", "config_set", "sign_request", …
 	PayloadHash string `json:"payload_hash"`
 	PrevHash    string `json:"prev_hash"`
 	PrevSegHead string `json:"prev_seg_head,omitempty"` // set on segment-first entries
@@ -42,7 +43,7 @@ func (e *ChainEntry) SignEntry(priv ed25519.PrivateKey) {
 
 // VerifyEntry checks signature and internal consistency.
 func (e *ChainEntry) VerifyEntry(pub ed25519.PublicKey) bool {
-	if e.Scope == "" || e.Op == "" || e.PayloadHash == "" {
+	if e.Scope == "" || e.Signer == "" || e.Op == "" || e.PayloadHash == "" {
 		return false
 	}
 	sig, err := hex.DecodeString(e.Signature)

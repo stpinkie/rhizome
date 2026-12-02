@@ -133,10 +133,17 @@ func readSegment(path string) ([]ChainEntry, error) {
 	return out, sc.Err()
 }
 
-// Append signs and appends a new entry under epoch. op/payloadHash are
-// caller-supplied; hlc comes from the node's Clock; priv is the lease key.
-// It enforces contiguity: Seq = head+1, PrevHash = head hash ("" genesis).
-func (s *Store) Append(op, payloadHash string, epoch uint64, hlc HLC, priv ed25519.PrivateKey) (*ChainEntry, error) {
+// Append signs and appends a new entry under epoch. signer is this node's
+// peer ID (recorded for pubkey resolution at verify time); op/payloadHash
+// are caller-supplied; hlc comes from the node's Clock; priv is the lease
+// key. It enforces contiguity: Seq = head+1, PrevHash = head hash
+// ("" genesis).
+func (s *Store) Append(
+	signer, op, payloadHash string,
+	epoch uint64,
+	hlc HLC,
+	priv ed25519.PrivateKey,
+) (*ChainEntry, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
@@ -150,6 +157,7 @@ func (s *Store) Append(op, payloadHash string, epoch uint64, hlc HLC, priv ed255
 	e := &ChainEntry{
 		Scope:       s.scope,
 		Epoch:       epoch,
+		Signer:      signer,
 		Op:          op,
 		PayloadHash: payloadHash,
 		HLC:         hlc,
