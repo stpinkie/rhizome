@@ -146,9 +146,15 @@ so the demo can exercise rotation with small values.
 
 Reconciliation after heal: peers exchange chain heads via the lease
 protocol; the follower verifies signatures + links, then appends any
-missing entries in `(hlc, seq)` order. Entries claiming an epoch lower
-than the reconciled head are dropped as stale — this is where fencing and
-the chain meet: the chain is the evidence, the epoch is the verdict.
+missing entries **in `seq` order** — `seq` is the total order within a
+scope (assigned contiguously by the appender), and a `seq` collision with
+different content is `ErrFork` evidence, not something to be ordered
+around. Entries claiming an epoch lower than the reconciled head are
+dropped as stale — this is where fencing and the chain meet: the chain
+is the evidence, the epoch is the verdict. HLC remains in every entry
+for "who spoke first" forensics but is deliberately *not* the merge
+key: under correct fencing there is exactly one appender sequence, so
+seq ordering is total and unambiguous.
 
 ## 7. Wire protocol — `/rhizome/lease/1.0.0` `[DECIDED]`
 
@@ -281,11 +287,14 @@ type ForwardWrite struct {
 ## 9. Signing identity `[DECIDED: domain-separated child key]`
 
 SLIP-0010 only derives numeric child indices — it cannot express a named
-`/lease` child. Instead: **HKDF-SHA256** over the node seed (already
-produced inside `identity.FromMnemonic`) with
-`info = "rhizome-lease-key"` → 32-byte ed25519 seed → keypair. This is
-domain-separated from the identity key and the network key, deterministic
-across restarts, and requires no mnemonic-path changes. Same construction
+`/lease` child. Instead: **HKDF-SHA256** with
+`info = "rhizome-lease-key"` → 32-byte ed25519 seed → keypair. The HKDF
+input is the node's **SLIP-0010 private key** (not the BIP39 seed — the
+seed is shared across all node indices of a mnemonic, which would let
+two nodes sign as each other; the per-node private key gives each node
+index its own lease key). Domain-separated from the identity key and the
+network key, deterministic across restarts, and requires no
+mnemonic-path changes (`pkg/rhizome/lease.DeriveKey`). Same construction
 reused for all scope lease keys (one key, scope is in the signed payload).
 
 This also fills the A1 gap flagged in ALIGNMENT.md — the pattern generalizes
@@ -357,7 +366,9 @@ remains is pure implementation per §13.
 ## 13. Build order (proposal)
 
 1. `pkg/rhizome/lease` — record types, HKDF lease key, HLC, chain
-   append/verify (pure logic, no network).
+   append/verify (pure logic, no network). **DONE** (`be301c55`) —
+   `LeaseRecord`/`AcceptRecord`, `DeriveKey`, `Clock`, `Store` with
+   rotation + `AddRemote` merge; 13 unit tests green.
 2. `/rhizome/lease/1.0.0` protocol + lease directory replication.
 3. Fencing gate in `pkg/tools/fs`, `pkg/web3/pending.go`, config writes.
 4. Task gating in `agenttask`/`mesh` dispatch.
