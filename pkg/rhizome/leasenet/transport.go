@@ -32,9 +32,13 @@ type Transport struct {
 	mgr  *Manager
 }
 
-// NewTransport creates a lease protocol transport bound to mgr.
+// NewTransport creates a lease protocol transport bound to mgr and
+// attaches it — without this, peer notifications and ForwardWrite have
+// no transport and replication silently never starts.
 func NewTransport(h host.Host, mgr *Manager) *Transport {
-	return &Transport{host: h, mgr: mgr}
+	t := &Transport{host: h, mgr: mgr}
+	mgr.AttachTransport(t)
+	return t
 }
 
 // Start registers the stream handler and peer notifications, blocking

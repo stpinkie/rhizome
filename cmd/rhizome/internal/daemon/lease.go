@@ -54,9 +54,9 @@ func startLeaseAuthority(
 	}
 
 	transport := leasenet.NewTransport(node.Host(), mgr)
-	if err := transport.Start(ctx); err != nil {
-		return fmt.Errorf("lease transport: %w", err)
-	}
+	// Start blocks until ctx ends (stream handler + peer notify lifetime)
+	// — run it like pairMgr.Start, not synchronously.
+	go func() { _ = transport.Start(ctx) }()
 
 	// ForwardWrite executors — run only on the lease-holder when a peer
 	// proxies a write here. Payloads are the canonical bytes the sender's
