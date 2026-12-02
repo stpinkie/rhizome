@@ -129,7 +129,7 @@ func TestTrack96WalletAddKeyResealsLegacy(t *testing.T) {
 	s := OpenWalletStore(dir)
 	// Import a second key — addKey holds the master key and must re-seal the
 	// legacy entry alongside the new one.
-	if _, err := s.Generate("second"); err != nil {
+	if _, err := s.Import(testKeyTwo, "second"); err != nil {
 		t.Fatal(err)
 	}
 	f := readWalletFile(t, dir)

@@ -29,6 +29,7 @@ import (
 	"golang.org/x/crypto/sha3"
 
 	"github.com/stpinkie/rhizome/pkg/fileutil"
+	"github.com/stpinkie/rhizome/pkg/rhizome/identity"
 )
 
 // Wallet key custody mirrors the pkg/rhizome/identity KeyProvider posture:
@@ -51,7 +52,7 @@ const (
 	scryptR        = 8
 	scryptP        = 1
 	walletFileName = "keys.json"
-	walletFileVer  = 1
+	walletFileVer  = 2
 	maxWalletKeys  = 64
 	//nolint:gosec // G101: environment variable name, not a credential.
 	passphraseEnv   = "RHIZOME_WALLET_PASSPHRASE"
@@ -76,9 +77,19 @@ type WalletEntry struct {
 	CreatedAt time.Time `json:"created_at"`
 }
 
-// walletKey is the on-disk encrypted form of one key. Cipher is a per-entry
-// AEAD marker: "" means a legacy AES-256-GCM entry, "xchacha20poly1305" is
-// the current write cipher. Entries may mix within one file — the marker is
+// walletKey is one stored address. Two kinds share the entry:
+//
+//   - derived (Index != nil): the address is BIP44-derived from the seed
+//     vault at m/44'/60'/0'/0/<index> — no key material is stored; the
+//     index is the whole record. Same mnemonic on any device yields the
+//     same wallet, so the signing lease-holder can sign forwarded requests
+//     without receiving key material (docs/design/lease-resume.md §9).
+//   - imported (Index == nil): an external private key, AEAD-sealed under
+//     the store master key exactly as before.
+//
+// Cipher is a per-entry AEAD marker for imported keys: "" means a legacy
+// AES-256-GCM entry, "xchacha20poly1305" is the current write cipher.
+// Imported entries may mix ciphers within one file — the marker is
 // per-entry precisely so a walletFile.Version bump is unnecessary — and
 // legacy entries are re-sealed opportunistically on writes that already hold
 // the master key (addKey). A downgraded binary cannot open migrated entries:
@@ -86,8 +97,9 @@ type WalletEntry struct {
 type walletKey struct {
 	Address    string    `json:"address"`
 	Label      string    `json:"label,omitempty"`
-	Ciphertext string    `json:"ciphertext"`       // base64 AEAD ct
-	Nonce      string    `json:"nonce"`            // base64
+	Index      *uint32   `json:"index,omitempty"` // BIP44 index; nil = imported
+	Ciphertext string    `json:"ciphertext,omitempty"`
+	Nonce      string    `json:"nonce,omitempty"`
 	Cipher     string    `json:"cipher,omitempty"` // "" = aes-256-gcm legacy
 	CreatedAt  time.Time `json:"created_at"`
 }
@@ -100,11 +112,21 @@ type walletFile struct {
 	Keys      []walletKey `json:"keys"`
 }
 
-// WalletStore manages the encrypted key file at <dir>/keys.json.
-// Safe for concurrent use.
+// WalletStore manages the wallet file at <dir>/keys.json. Safe for
+// concurrent use.
+//
+// Derived entries resolve their signing keys from the seed vault at
+// <parent-of-dir>/identity/seed.json (the standard <RHIZOME_HOME> layout —
+// WalletDir(home) is <home>/web3). Callers with a nonstandard layout can
+// inject a resolver via SetSeedSource; tests use it to avoid touching a
+// real identity directory.
 type WalletStore struct {
-	dir string
-	mu  sync.Mutex
+	dir      string
+	seedFn   func() ([]byte, error)
+	seedOnce sync.Once
+	seedVal  []byte
+	seedErr  error
+	mu       sync.Mutex
 }
 
 // OpenWalletStore returns a store rooted at dir (typically
@@ -154,15 +176,78 @@ func (s *WalletStore) Has(addr string) bool {
 	return findKey(f, addr) != nil
 }
 
-// Generate creates a new random key, persists it, and returns the entry.
-// The first key becomes the default.
+// SetSeedSource injects the resolver used to unlock the seed vault for
+// derived entries. Must be called before the store is used; pass nil to
+// restore auto-resolution from <parent-of-dir>/identity.
+func (s *WalletStore) SetSeedSource(fn func() ([]byte, error)) {
+	s.seedFn = fn
+	s.seedOnce = sync.Once{}
+	s.seedVal, s.seedErr = nil, nil
+}
+
+// seed resolves the BIP39 seed once per store. Auto-resolution looks for
+// the identity directory adjacent to the wallet dir (the <RHIZOME_HOME>
+// layout) and uses identity.LoadSeedAuto's keyring→scrypt order.
+func (s *WalletStore) seed() ([]byte, error) {
+	s.seedOnce.Do(func() {
+		if s.seedFn != nil {
+			s.seedVal, s.seedErr = s.seedFn()
+			return
+		}
+		identityDir := filepath.Join(filepath.Dir(s.dir), "identity")
+		s.seedVal, s.seedErr = identity.LoadSeedAuto(identityDir)
+	})
+	return s.seedVal, s.seedErr
+}
+
+// Generate creates a new seed-derived address at the next free BIP44 index
+// (m/44'/60'/0'/0/<index>), persists the index — never key material — and
+// returns the entry. The first key becomes the default. Requires the seed
+// vault: re-run `rhizome network onboard` on homes that predate it.
 func (s *WalletStore) Generate(label string) (*WalletEntry, error) {
-	priv, err := secp256k1.GeneratePrivateKey()
+	seed, err := s.seed()
 	if err != nil {
-		return nil, fmt.Errorf("generate key: %w", err)
+		return nil, fmt.Errorf("seed vault: %w", err)
 	}
-	defer priv.Zero()
-	return s.addKey(priv.Serialize(), label)
+
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	f, err := s.readFile()
+	if err != nil {
+		return nil, err
+	}
+	if len(f.Keys) >= maxWalletKeys {
+		return nil, fmt.Errorf("wallet is full (%d keys)", maxWalletKeys)
+	}
+	idx := uint32(0)
+	for _, k := range f.Keys {
+		if k.Index != nil && *k.Index >= idx {
+			idx = *k.Index + 1
+		}
+	}
+	priv, err := deriveWalletKey(seed, idx)
+	if err != nil {
+		return nil, fmt.Errorf("derive wallet key %d: %w", idx, err)
+	}
+	addr := DeriveAddress(priv)
+	priv.Zero()
+	if findKey(f, addr) != nil {
+		return nil, fmt.Errorf("address %s is already in the wallet", addr)
+	}
+	entry := walletKey{
+		Address:   addr,
+		Label:     label,
+		Index:     &idx,
+		CreatedAt: time.Now().UTC(),
+	}
+	f.Keys = append(f.Keys, entry)
+	if f.Default == "" {
+		f.Default = addr
+	}
+	if err := s.writeFile(f); err != nil {
+		return nil, err
+	}
+	return &WalletEntry{Address: addr, Label: label, CreatedAt: entry.CreatedAt}, nil
 }
 
 // Import stores an existing 0x-hex private key. Returns an error if the
@@ -262,7 +347,19 @@ func (s *WalletStore) PrivateKey(addr string) (*secp256k1.PrivateKey, error) {
 	}
 	k := findKey(f, addr)
 	if k == nil {
-		return nil, fmt.Errorf("no wallet key with address %s", addr)
+		// Not in the address book — but any seed-derived address is
+		// signable without registration: scan the BIP44 index space for
+		// a match. This is what lets the signing lease-holder execute a
+		// forwarded request for an address it never generated locally.
+		return s.deriveByAddress(addr)
+	}
+	// Derived entries hold no ciphertext — re-derive from the seed vault.
+	if k.Index != nil {
+		seed, err := s.seed()
+		if err != nil {
+			return nil, fmt.Errorf("seed vault: %w", err)
+		}
+		return deriveWalletKey(seed, *k.Index)
 	}
 	master, err := s.masterKey(f)
 	if err != nil {
@@ -289,6 +386,30 @@ func (s *WalletStore) PrivateKey(addr string) (*secp256k1.PrivateKey, error) {
 	return priv, nil
 }
 
+// deriveByAddress scans the seed-derived index space (bounded by
+// maxWalletKeys, the same cap Generate enforces) for an address match.
+// Returns the "no wallet key" error when nothing matches or no vault
+// exists — callers can't distinguish "not derived" from "no seed".
+func (s *WalletStore) deriveByAddress(addr string) (*secp256k1.PrivateKey, error) {
+	seed, err := s.seed()
+	if err != nil {
+		return nil, fmt.Errorf("no wallet key with address %s (seed vault: %v)", addr, err)
+	}
+	norm := strings.ToLower(strings.TrimPrefix(addr, "0x"))
+	for i := uint32(0); i < maxWalletKeys; i++ {
+		priv, err := deriveWalletKey(seed, i)
+		if err != nil {
+			return nil, err
+		}
+		derived := DeriveAddress(priv)
+		if strings.ToLower(strings.TrimPrefix(derived, "0x")) == norm {
+			return priv, nil
+		}
+		priv.Zero()
+	}
+	return nil, fmt.Errorf("no wallet key with address %s", addr)
+}
+
 // addKey encrypts and persists a raw 32-byte private key.
 func (s *WalletStore) addKey(raw []byte, label string) (*WalletEntry, error) {
 	priv := secp256k1.PrivKeyFromBytes(raw)
@@ -307,8 +428,9 @@ func (s *WalletStore) addKey(raw []byte, label string) (*WalletEntry, error) {
 	if len(f.Keys) >= maxWalletKeys {
 		return nil, fmt.Errorf("wallet is full (%d keys)", maxWalletKeys)
 	}
-	if f.Version == 0 {
-		// First key — establish the master-key source.
+	if f.KeySource == "" {
+		// First imported key — establish the master-key source. Derived
+		// entries need no master key, so Version alone can't gate this.
 		if err := s.initMasterKey(f); err != nil {
 			return nil, err
 		}
