@@ -1098,7 +1098,7 @@ func (h *hostFs) WriteFile(path string, data []byte) error {
 	// appends the write to the workspace hash chain. No-op otherwise.
 	if err := leasegate.Check(
 		lease.ScopeWorkspace, "fs_write",
-		leasegate.HashPayload(lease.ScopeWorkspace, "fs_write", path, string(data)),
+		append([]byte(path+"\x00"), data...),
 	); err != nil {
 		return err
 	}
@@ -1173,7 +1173,7 @@ func (r *sandboxFs) ReadFile(path string) ([]byte, error) {
 func (r *sandboxFs) WriteFile(path string, data []byte) error {
 	if err := leasegate.Check(
 		lease.ScopeWorkspace, "fs_write",
-		leasegate.HashPayload(lease.ScopeWorkspace, "fs_write", path, string(data)),
+		append([]byte(path+"\x00"), data...),
 	); err != nil {
 		return err
 	}

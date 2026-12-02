@@ -58,7 +58,8 @@ type Manager struct {
 	lastContact time.Time
 	clock       *lease.Clock
 
-	forwardHandler ForwardHandler
+	forwardHandler   ForwardHandler // deprecated: superseded by forwardExecutors
+	forwardExecutors map[string]ForwardExecutor
 }
 
 // NewManager loads persisted lease state and returns a Manager. Call
@@ -88,15 +89,16 @@ func NewManager(cfg ManagerConfig) (*Manager, error) {
 	}
 
 	m := &Manager{
-		cfg:         cfg,
-		records:     make(map[string]*lease.LeaseRecord),
-		stores:      make(map[string]*lease.Store),
-		storeDir:    cfg.Dir + "/logs",
-		keys:        map[string]string{cfg.PeerID: hex.EncodeToString(cfg.LeasePub)},
-		subs:        make(map[peer.ID]*sub),
-		outbound:    make(map[peer.ID]context.CancelFunc),
-		contacts:    make(map[peer.ID]time.Time),
-		lastContact: cfg.Now(),
+		cfg:              cfg,
+		records:          make(map[string]*lease.LeaseRecord),
+		stores:           make(map[string]*lease.Store),
+		storeDir:         cfg.Dir + "/logs",
+		keys:             map[string]string{cfg.PeerID: hex.EncodeToString(cfg.LeasePub)},
+		subs:             make(map[peer.ID]*sub),
+		outbound:         make(map[peer.ID]context.CancelFunc),
+		contacts:         make(map[peer.ID]time.Time),
+		lastContact:      cfg.Now(),
+		forwardExecutors: make(map[string]ForwardExecutor),
 	}
 
 	clock, err := lease.NewClock(cfg.PeerID, cfg.Dir+"/hlc.json")
@@ -357,19 +359,7 @@ func (m *Manager) handleChainEntries(scope string, fromSeq uint64, limit int) Re
 	return Response{OK: true, Entries: out}
 }
 
-func (m *Manager) handleForwardWrite(from peer.ID, req Request) Response {
-	m.mu.Lock()
-	h := m.forwardHandler
-	m.mu.Unlock()
-	if h == nil {
-		return Response{OK: false, Error: "forward_write not wired"}
-	}
-	res, err := h(context.Background(), from, req.Scope, req.WriteOp, req.WritePayload)
-	if err != nil {
-		return Response{OK: false, Error: err.Error()}
-	}
-	return Response{OK: true, Result: res}
-}
+// handleForwardWrite lives in forward.go (step 5).
 
 // ── Gossip stream ─────────────────────────────────────────────────────
 

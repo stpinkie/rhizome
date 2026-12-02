@@ -3123,7 +3123,7 @@ func SaveConfig(path string, cfg *Config) error {
 	// fenced scope. No-op unless the daemon installed a lease gate.
 	if err := leasegate.Check(
 		lease.ScopeConfig, "config_save",
-		leasegate.HashPayload(lease.ScopeConfig, "config_save", path, string(data)),
+		append([]byte(path+"\x00"), data...),
 	); err != nil {
 		return err
 	}

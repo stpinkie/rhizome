@@ -58,10 +58,12 @@ type Request struct {
 	FromSeq uint64 `json:"from_seq,omitempty"`
 	Limit   int    `json:"limit,omitempty"`
 
-	// ForwardWrite payload (step 5)
-	WriteOp      string          `json:"write_op,omitempty"`
-	WritePayload json.RawMessage `json:"write_payload,omitempty"`
-	WriteSig     string          `json:"write_sig,omitempty"`
+	// ForwardWrite payload (step 5). WritePayload is base64 — surface
+	// payloads are arbitrary bytes, not necessarily JSON.
+	WriteOp      string `json:"write_op,omitempty"`
+	WritePayload string `json:"write_payload,omitempty"` // base64
+	WriteSig     string `json:"write_sig,omitempty"`
+	WriteEpoch   uint64 `json:"write_epoch,omitempty"`
 }
 
 // Response answers every request, including rejections.

@@ -302,7 +302,7 @@ func (s *PendingStore) ExecuteApproved(ctx context.Context, id string,
 	// and each execution is appended to the signing hash chain.
 	if err := leasegate.Check(
 		lease.ScopeSigning, "sign",
-		leasegate.HashPayload(lease.ScopeSigning, "sign", id, string(e.Kind)),
+		[]byte(id+"\x00"+string(e.Kind)),
 	); err != nil {
 		return fail(err)
 	}

@@ -1,9 +1,14 @@
 // Package leasegate is the zero-dependency bridge between write surfaces
-// (workspace fs tools, web3 signing, config saves) and the A2 lease
-// authority in pkg/rhizome/leasenet. The daemon installs a gate function
-// at startup when mesh.lease.enabled is set; surfaces call Check before
-// committing a write. With no gate installed, Check is a no-op — CLI
-// tools and tests are unaffected.
+// (workspace fs tools, web3 signing, config saves, task admission) and the
+// A2 lease authority in pkg/rhizome/leasenet. The daemon installs a gate
+// function at startup when mesh.lease.enabled is set; surfaces call Check
+// before committing a write. With no gate installed, Check is a no-op —
+// CLI tools and tests are unaffected.
+//
+// The payload argument is the canonical write payload (raw bytes the
+// surface would commit). The gate hashes it for the chain commitment and
+// may forward the same bytes to the lease-holder when the local node is
+// not the holder (design §8).
 package leasegate
 
 import (
@@ -14,10 +19,9 @@ import (
 )
 
 // GateFunc validates and records a fenced write. scope is a lease scope
-// (lease.ScopeWorkspace etc.), op a short verb, payloadHash the hex
-// sha256 of the canonical write payload (see HashPayload). Returning a
-// non-nil error rejects the write.
-type GateFunc func(scope, op, payloadHash string) error
+// (lease.ScopeWorkspace etc.), op a short verb, payload the canonical
+// write payload. Returning a non-nil error rejects the write.
+type GateFunc func(scope, op string, payload []byte) error
 
 var gate atomic.Value // stores GateFunc
 
@@ -31,26 +35,24 @@ func Install(f GateFunc) {
 }
 
 // Check runs the installed gate, or returns nil when none is installed.
-func Check(scope, op, payloadHash string) error {
+func Check(scope, op string, payload []byte) error {
 	if v := gate.Load(); v != nil {
 		if f, ok := v.(GateFunc); ok && f != nil {
-			return f(scope, op, payloadHash)
+			return f(scope, op, payload)
 		}
 	}
 	return nil
 }
 
-// HashPayload returns the canonical payload commitment for a write:
-// sha256 over "op|scope|parts..." joined by unit separators.
-func HashPayload(scope, op string, parts ...string) string {
+// HashPayload returns the chain commitment for a write: sha256 over
+// "scope\x00op\x00payload".
+func HashPayload(scope, op string, payload []byte) string {
 	h := sha256.New()
 	h.Write([]byte(scope))
 	h.Write([]byte{0})
 	h.Write([]byte(op))
-	for _, p := range parts {
-		h.Write([]byte{0})
-		h.Write([]byte(p))
-	}
+	h.Write([]byte{0})
+	h.Write(payload)
 	return hex.EncodeToString(h.Sum(nil))
 }
 

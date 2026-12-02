@@ -166,8 +166,7 @@ func (m *Mesh) handleTaskSubmit(from peer.ID, req agenttask.Request, started tim
 	// No-op unless the daemon installed a lease gate.
 	if err := leasegate.Check(
 		lease.ScopeTasks, "task_submit",
-		leasegate.HashPayload(lease.ScopeTasks, "task_submit",
-			req.CorrelationID, req.TargetAgentID),
+		[]byte(req.CorrelationID+"\x00"+req.TargetAgentID),
 	); err != nil {
 		msg := fmt.Sprintf("no_lease: %v", err)
 		m.publishMeshEvent(runtimeevents.KindMeshError, map[string]any{
