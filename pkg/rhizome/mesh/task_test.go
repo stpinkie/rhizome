@@ -2,6 +2,7 @@ package mesh
 
 import (
 	"context"
+	"fmt"
 	"testing"
 	"time"
 
@@ -13,6 +14,7 @@ import (
 	"github.com/stpinkie/rhizome/pkg/config"
 	"github.com/stpinkie/rhizome/pkg/rhizome/agentrpc"
 	"github.com/stpinkie/rhizome/pkg/rhizome/agenttask"
+	"github.com/stpinkie/rhizome/pkg/rhizome/leasegate"
 	"github.com/stpinkie/rhizome/pkg/rhizome/network"
 	"github.com/stpinkie/rhizome/pkg/rhizome/p2putil"
 	"github.com/stpinkie/rhizome/pkg/rhizome/testutil"
@@ -361,4 +363,35 @@ func TestMeshSubmitRemoteTaskFailover(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, nodeC.ID(), usedPeer)
 	assert.NotEmpty(t, taskID)
+}
+
+func TestTaskSubmitNoLeaseRejection(t *testing.T) {
+	runFunc := func(_ context.Context, req agentrpc.Request) (*toolshared.ToolResult, error) {
+		return toolshared.NewToolResult("unused"), nil
+	}
+	cfg := config.MeshConfig{
+		Enabled:          true,
+		AllowRemoteSpawn: true,
+		RemoteTimeout:    30 * time.Second,
+	}
+	_, meshB := newTaskTestMeshes(t, runFunc, cfg)
+
+	// Simulate a daemon without the tasks lease: every fenced write is
+	// rejected, so remote submissions must bounce with no_lease:.
+	leasegate.Install(func(scope, op, payloadHash string) error {
+		return leasegate.ErrNoLease
+	})
+	t.Cleanup(func() { leasegate.Install(nil) })
+
+	resp := meshB.handleTaskSubmit(peer.ID(""), agenttask.Request{
+		Op:            agenttask.OpSubmit,
+		CorrelationID: "corr-no-lease",
+		TargetAgentID: "main",
+		SystemPrompt:  "do work",
+	}, time.Now())
+	require.Equal(t, agenttask.StatusRejected, resp.Status)
+	require.Contains(t, resp.Error, "no_lease:")
+
+	require.True(t, isNoLeaseRejection(fmt.Errorf("task rejected: no_lease: no valid lease")))
+	require.False(t, isNoLeaseRejection(nil))
 }

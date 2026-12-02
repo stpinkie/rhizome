@@ -17,6 +17,8 @@ import (
 	"github.com/stpinkie/rhizome/pkg/rhizome/agenttask"
 	"github.com/stpinkie/rhizome/pkg/rhizome/econ"
 	"github.com/stpinkie/rhizome/pkg/rhizome/identity"
+	"github.com/stpinkie/rhizome/pkg/rhizome/lease"
+	"github.com/stpinkie/rhizome/pkg/rhizome/leasegate"
 	toolshared "github.com/stpinkie/rhizome/pkg/tools/shared"
 )
 
@@ -157,6 +159,28 @@ func (m *Mesh) HandleTaskRequest(from peer.ID, req agenttask.Request) agenttask.
 }
 
 func (m *Mesh) handleTaskSubmit(from peer.ID, req agenttask.Request, started time.Time) agenttask.Response {
+	// A2 fencing gate (docs/design/lease-resume.md §10): the tasks lease
+	// is the single authority for admitting remote work. A non-holder
+	// rejects with the stable "no_lease:" class so the caller's failover
+	// loop moves to the next candidate (ultimately the lease-holder).
+	// No-op unless the daemon installed a lease gate.
+	if err := leasegate.Check(
+		lease.ScopeTasks, "task_submit",
+		leasegate.HashPayload(lease.ScopeTasks, "task_submit",
+			req.CorrelationID, req.TargetAgentID),
+	); err != nil {
+		msg := fmt.Sprintf("no_lease: %v", err)
+		m.publishMeshEvent(runtimeevents.KindMeshError, map[string]any{
+			"stage":   "task.submit",
+			"error":   msg,
+			"peer_id": from.String(),
+		})
+		m.auditMesh(from, "submit", req.TargetAgentID, req.CorrelationID, "rejected", started, msg)
+		return m.signedTaskResponse(agenttask.Response{
+			Status: agenttask.StatusRejected,
+			Error:  msg,
+		})
+	}
 	if err := m.checkRemoteAllowed(from, "spawn", req.TargetAgentID); err != nil {
 		m.publishMeshEvent(runtimeevents.KindMeshError, map[string]any{
 			"stage":   "task.submit",
@@ -679,10 +703,11 @@ func (m *Mesh) SubmitRemoteTaskWithPeer(
 			if err == nil {
 				return pid, taskID, nil
 			}
-			// A capacity rejection is transient for the callee, not a fault:
-			// skip the remaining same-peer attempts and move on to the next
-			// ranked candidate.
-			if isCapacityRejection(err) {
+			// A capacity or lease-authority rejection is transient for the
+			// callee, not a fault: skip the remaining same-peer attempts and
+			// move on to the next ranked candidate (for no_lease, ultimately
+			// the tasks-lease holder).
+			if isCapacityRejection(err) || isNoLeaseRejection(err) {
 				break
 			}
 			if !m.isFailoverRetryable(err) {
@@ -740,6 +765,14 @@ func (m *Mesh) submitCandidates(
 // the next candidate.
 func isCapacityRejection(err error) bool {
 	return err != nil && strings.Contains(err.Error(), "capacity:")
+}
+
+// isNoLeaseRejection reports whether a submit error carries the callee's
+// stable "no_lease:" rejection class (A2 fencing, docs/design/
+// lease-resume.md §10). Like capacity, the class steers the retry loop to
+// the next candidate without being treated as a peer fault.
+func isNoLeaseRejection(err error) bool {
+	return err != nil && strings.Contains(err.Error(), "no_lease:")
 }
 
 // isFailoverRetryable reports whether a failed submit/result/cancel is worth
