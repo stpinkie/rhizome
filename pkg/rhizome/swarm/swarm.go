@@ -41,8 +41,8 @@ type swarmState struct {
 	Joined   bool
 	JoinedAt time.Time
 	Members  map[string]Member
-	// Epoch is the coordinator's shared-state sequence number.
-	Epoch int64
+	// CoordinatorEpoch is the coordinator's shared-state sequence number.
+	CoordinatorEpoch int64
 	// LastStateWrite is when this node last published shared state as
 	// coordinator — zero when it has never coordinated.
 	LastStateWrite time.Time
@@ -63,13 +63,13 @@ var _ MemberInfo = MemberInfo(Member{})
 
 // SwarmInfo is the JSON-friendly view of one swarm.
 type SwarmInfo struct {
-	ID             string       `json:"id"`
-	Joined         bool         `json:"joined"`
-	JoinedAt       time.Time    `json:"joined_at,omitempty"`
-	Coordinator    string       `json:"coordinator,omitempty"`
-	Epoch          int64        `json:"epoch,omitempty"`
-	LastStateWrite time.Time    `json:"last_state_write,omitempty"`
-	Members        []MemberInfo `json:"members,omitempty"`
+	ID               string       `json:"id"`
+	Joined           bool         `json:"joined"`
+	JoinedAt         time.Time    `json:"joined_at,omitempty"`
+	Coordinator      string       `json:"coordinator,omitempty"`
+	CoordinatorEpoch int64        `json:"epoch,omitempty"`
+	LastStateWrite   time.Time    `json:"last_state_write,omitempty"`
+	Members          []MemberInfo `json:"members,omitempty"`
 }
 
 // Status is the combined swarm snapshot for status output and APIs.
@@ -564,7 +564,7 @@ func (s *Swarm) Members(swarmID string) []MemberInfo {
 // Swarms returns info for every swarm the node knows about. The whole
 // snapshot is built under a single RLock hold so a concurrent Leave cannot
 // nil out a swarmState mid-iteration (which previously panicked) and the
-// member list stays consistent with the Joined/Epoch fields.
+// member list stays consistent with the Joined/CoordinatorEpoch fields.
 func (s *Swarm) Swarms() []SwarmInfo {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
@@ -582,13 +582,13 @@ func (s *Swarm) Swarms() []SwarmInfo {
 			continue
 		}
 		info := SwarmInfo{
-			ID:             id,
-			Joined:         swarm.Joined,
-			JoinedAt:       swarm.JoinedAt,
-			Coordinator:    s.coordinators[id],
-			Epoch:          swarm.Epoch,
-			LastStateWrite: swarm.LastStateWrite,
-			Members:        membersSnapshotLocked(swarm),
+			ID:               id,
+			Joined:           swarm.Joined,
+			JoinedAt:         swarm.JoinedAt,
+			Coordinator:      s.coordinators[id],
+			CoordinatorEpoch: swarm.CoordinatorEpoch,
+			LastStateWrite:   swarm.LastStateWrite,
+			Members:          membersSnapshotLocked(swarm),
 		}
 		out = append(out, info)
 	}
@@ -755,14 +755,14 @@ func (s *Swarm) HandleRequest(from peer.ID, env Envelope) Envelope {
 	case MsgQuery:
 		resp := Envelope{SwarmID: env.SwarmID, Type: MsgQueryResp}
 		qr := queryRespPayload{
-			Swarms:  s.joinedIDs(),
-			Members: make(map[string][]string),
-			Epochs:  make(map[string]int64),
+			Swarms:            s.joinedIDs(),
+			Members:           make(map[string][]string),
+			CoordinatorEpochs: make(map[string]int64),
 		}
 		s.mu.RLock()
 		for _, id := range qr.Swarms {
-			if st, ok := s.swarms[id]; ok && st.Epoch > 0 {
-				qr.Epochs[id] = st.Epoch
+			if st, ok := s.swarms[id]; ok && st.CoordinatorEpoch > 0 {
+				qr.CoordinatorEpochs[id] = st.CoordinatorEpoch
 			}
 		}
 		s.mu.RUnlock()

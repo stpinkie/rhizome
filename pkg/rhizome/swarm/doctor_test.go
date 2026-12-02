@@ -103,7 +103,7 @@ func TestDoctorReportsEpochAndUndiscovered(t *testing.T) {
 	require.True(t, ok, "coordinator should be in the probe's roster")
 	assert.True(t, entry.Reachable)
 	assert.True(t, entry.ListsUs)
-	assert.EqualValues(t, 1, entry.Epoch, "coordinator reports its published epoch")
+	assert.EqualValues(t, 1, entry.CoordinatorEpoch, "coordinator reports its published epoch")
 
 	assert.Contains(t, report.Undiscovered, phantom.PeerID,
 		"member the coordinator knows but the probe doesn't is undiscovered")
@@ -158,7 +158,7 @@ func TestSwarmInfoLastStateWrite(t *testing.T) {
 
 	infos := sw.Swarms()
 	require.Len(t, infos, 1)
-	assert.EqualValues(t, 1, infos[0].Epoch)
+	assert.EqualValues(t, 1, infos[0].CoordinatorEpoch)
 	assert.False(t, infos[0].LastStateWrite.IsZero(),
 		"a successful state write stamps last_state_write")
 	assert.True(t, time.Since(infos[0].LastStateWrite) < time.Minute)

@@ -17,11 +17,11 @@ const doctorMemberTimeout = 5 * time.Second
 // shared-state epoch for the swarm (0 when it never coordinated or runs an
 // older build without the additive epochs field).
 type DoctorMember struct {
-	PeerID    string `json:"peer_id"`
-	Reachable bool   `json:"reachable"`
-	ListsUs   bool   `json:"lists_us"`
-	Epoch     int64  `json:"epoch,omitempty"`
-	Error     string `json:"error,omitempty"`
+	PeerID           string `json:"peer_id"`
+	Reachable        bool   `json:"reachable"`
+	ListsUs          bool   `json:"lists_us"`
+	CoordinatorEpoch int64  `json:"epoch,omitempty"`
+	Error            string `json:"error,omitempty"`
 }
 
 // DoctorReport answers "is my swarm converged?" — coordinator reachability
@@ -108,7 +108,7 @@ func (s *Swarm) Doctor(ctx context.Context, swarmID string) (DoctorReport, error
 		}
 		dm.Reachable = true
 		report.Reachable++
-		dm.Epoch = qr.Epochs[swarmID]
+		dm.CoordinatorEpoch = qr.CoordinatorEpochs[swarmID]
 		for _, id := range qr.Members[swarmID] {
 			if id == self {
 				dm.ListsUs = true

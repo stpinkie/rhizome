@@ -16,11 +16,11 @@ import (
 // SharedState is the deterministic snapshot the coordinator publishes to the
 // workspace sync layer under swarm/<id>/state.json.
 type SharedState struct {
-	SwarmID     string       `json:"swarm_id"`
-	Coordinator string       `json:"coordinator"`
-	Epoch       int64        `json:"epoch"`
-	UpdatedAt   time.Time    `json:"updated_at"`
-	Members     []MemberInfo `json:"members"`
+	SwarmID          string       `json:"swarm_id"`
+	Coordinator      string       `json:"coordinator"`
+	CoordinatorEpoch int64        `json:"epoch"`
+	UpdatedAt        time.Time    `json:"updated_at"`
+	Members          []MemberInfo `json:"members"`
 }
 
 // StateWriter persists a swarm's shared state blob; the daemon wires it to
@@ -151,16 +151,16 @@ func (s *Swarm) writeSharedState(swarmID string) {
 		s.mu.Unlock()
 		return
 	}
-	swarm.Epoch++
-	epoch := swarm.Epoch
+	swarm.CoordinatorEpoch++
+	epoch := swarm.CoordinatorEpoch
 	s.mu.Unlock()
 
 	state := SharedState{
-		SwarmID:     swarmID,
-		Coordinator: s.host.ID().String(),
-		Epoch:       epoch,
-		UpdatedAt:   time.Now().UTC(),
-		Members:     s.Members(swarmID),
+		SwarmID:          swarmID,
+		Coordinator:      s.host.ID().String(),
+		CoordinatorEpoch: epoch,
+		UpdatedAt:        time.Now().UTC(),
+		Members:          s.Members(swarmID),
 	}
 	data, err := json.MarshalIndent(state, "", "  ")
 	if err != nil {
