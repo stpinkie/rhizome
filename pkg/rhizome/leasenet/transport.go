@@ -30,6 +30,7 @@ const (
 type Transport struct {
 	host host.Host
 	mgr  *Manager
+	ctx  context.Context // daemon-lifetime ctx from Start; request handlers derive from it
 }
 
 // NewTransport creates a lease protocol transport bound to mgr and
@@ -44,6 +45,7 @@ func NewTransport(h host.Host, mgr *Manager) *Transport {
 // Start registers the stream handler and peer notifications, blocking
 // until ctx is done.
 func (t *Transport) Start(ctx context.Context) error {
+	t.ctx = ctx
 	t.host.SetStreamHandler(ProtocolID, t.handleStream)
 	notify := &network.NotifyBundle{
 		ConnectedF: func(_ network.Network, c network.Conn) {
@@ -178,7 +180,11 @@ func (t *Transport) handleStream(s network.Stream) {
 		if err := json.Unmarshal(payload, &req); err != nil {
 			return
 		}
-		resp := t.mgr.HandleRequest(from, req)
+		reqCtx := t.ctx
+		if reqCtx == nil {
+			reqCtx = context.Background()
+		}
+		resp := t.mgr.HandleRequest(reqCtx, from, req)
 		data, err := json.Marshal(resp)
 		if err != nil {
 			return

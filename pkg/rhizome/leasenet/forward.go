@@ -8,9 +8,11 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"strings"
 
 	"github.com/libp2p/go-libp2p/core/peer"
 
+	"github.com/stpinkie/rhizome/pkg/rhizome/lease"
 	"github.com/stpinkie/rhizome/pkg/rhizome/leasegate"
 )
 
@@ -51,52 +53,89 @@ func forwardSigPayload(scope string, epoch uint64, op string, payload []byte) []
 // (design §8): the request carries the sender's believed epoch and a
 // signature by the sender's lease key — proof of origin, not authority.
 // The holder verifies both, commits the write to its chain, executes it,
-// and returns the result.
+// and returns the result. On a stale_epoch reject the sender's record is
+// behind — refresh it from the rejecting holder and retry once rather
+// than failing the write on a recoverable lag.
 func (m *Manager) ForwardWrite(
 	ctx context.Context, scope, op string, payload []byte,
 ) (json.RawMessage, error) {
-	m.mu.Lock()
-	rec := m.records[scope]
-	m.mu.Unlock()
-	if rec == nil || rec.Released {
-		return nil, fmt.Errorf("leasenet: no lease record for %s", scope)
-	}
-	if rec.Holder == m.cfg.PeerID {
-		return nil, errors.New("leasenet: local node is the holder")
-	}
-	if m.transport == nil {
-		return nil, errors.New("leasenet: no transport")
-	}
-	holder, err := peer.Decode(rec.Holder)
-	if err != nil {
-		return nil, fmt.Errorf("leasenet: bad holder id: %w", err)
-	}
+	for attempt := 0; attempt < 2; attempt++ {
+		m.mu.Lock()
+		rec := m.records[scope]
+		m.mu.Unlock()
+		if rec == nil || rec.Released {
+			return nil, fmt.Errorf("leasenet: no lease record for %s", scope)
+		}
+		if rec.Holder == m.cfg.PeerID {
+			return nil, errors.New("leasenet: local node is the holder")
+		}
+		if m.transport == nil {
+			return nil, errors.New("leasenet: no transport")
+		}
+		holder, err := peer.Decode(rec.Holder)
+		if err != nil {
+			return nil, fmt.Errorf("leasenet: bad holder id: %w", err)
+		}
 
-	sig := ed25519.Sign(m.cfg.LeasePriv, forwardSigPayload(scope, rec.Epoch, op, payload))
-	resp, err := m.transport.Call(ctx, holder, Request{
-		Op:           OpForwardWrite,
-		Scope:        scope,
-		WriteOp:      op,
-		WritePayload: base64.StdEncoding.EncodeToString(payload),
-		WriteSig:     hex.EncodeToString(sig),
-		WriteEpoch:   rec.Epoch,
-		LeasePub:     m.pubHex(),
-		Keys:         m.keysSnapshot(),
-	})
-	if err != nil {
-		return nil, err
-	}
-	if !resp.OK {
+		sig := ed25519.Sign(m.cfg.LeasePriv, forwardSigPayload(scope, rec.Epoch, op, payload))
+		resp, err := m.transport.Call(ctx, holder, Request{
+			Op:           OpForwardWrite,
+			Scope:        scope,
+			WriteOp:      op,
+			WritePayload: base64.StdEncoding.EncodeToString(payload),
+			WriteSig:     hex.EncodeToString(sig),
+			WriteEpoch:   rec.Epoch,
+			LeasePub:     m.pubHex(),
+			Keys:         m.keysSnapshot(),
+		})
+		if err != nil {
+			return nil, err
+		}
+		if resp.OK {
+			return resp.Result, nil
+		}
+		if attempt == 0 && strings.HasPrefix(resp.Error, "stale_epoch:") &&
+			m.refreshRecordFrom(ctx, holder, scope) {
+			continue
+		}
 		return nil, errors.New(resp.Error)
 	}
-	return resp.Result, nil
+	return nil, errors.New("leasenet: forward write retry exhausted")
+}
+
+// refreshRecordFrom pulls the scope's current record from a peer that
+// just rejected a write as stale — the freshest authority view available
+// — and accepts it locally. Returns false when no usable record came
+// back (caller surfaces the original rejection).
+func (m *Manager) refreshRecordFrom(ctx context.Context, from peer.ID, scope string) bool {
+	resp, err := m.transport.Call(ctx, from, Request{Op: OpLeaseState, Scope: scope})
+	if err != nil || !resp.OK {
+		return false
+	}
+	for i := range resp.Records {
+		r := &resp.Records[i]
+		if r.Scope != scope {
+			continue
+		}
+		eff, err := lease.AcceptRecord(m.cfg.Dir, scope, r)
+		if err != nil {
+			return false
+		}
+		m.mu.Lock()
+		m.records[scope] = eff
+		m.mu.Unlock()
+		return true
+	}
+	return false
 }
 
 // handleForwardWrite verifies a proxied write and executes it locally.
 // Checks: sender's lease signature over the canonical payload, epoch
 // equality with the current record (stale epoch → reject, design §8),
-// then chain-commit + executor dispatch.
-func (m *Manager) handleForwardWrite(from peer.ID, req Request) Response {
+// then chain-commit + executor dispatch. ctx is the transport's
+// daemon-lifetime context bounded per-execution — libp2p streams carry
+// no per-request ctx, so client cancel does not propagate; shutdown does.
+func (m *Manager) handleForwardWrite(ctx context.Context, from peer.ID, req Request) Response {
 	reject := func(msg string) Response {
 		return Response{OK: false, Error: msg}
 	}
@@ -141,7 +180,9 @@ func (m *Manager) handleForwardWrite(from peer.ID, req Request) Response {
 		leasegate.HashPayload(req.Scope, req.WriteOp, payload)); err != nil {
 		return reject(fmt.Sprintf("chain append: %v", err))
 	}
-	res, err := exec(context.Background(), from, req.WriteOp, payload)
+	execCtx, cancel := context.WithTimeout(ctx, forwardTimeout)
+	defer cancel()
+	res, err := exec(execCtx, from, req.WriteOp, payload)
 	if err != nil {
 		return reject(err.Error())
 	}

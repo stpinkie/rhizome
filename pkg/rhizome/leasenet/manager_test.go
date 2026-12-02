@@ -197,7 +197,7 @@ func TestLeaseStateQuery(t *testing.T) {
 	require.True(t, held)
 	waitFor(t, "B record", func() bool { return mB.Record(lease.ScopeSigning) != nil })
 
-	resp := mB.HandleRequest(mApeer(t, mA), Request{
+	resp := mB.HandleRequest(context.Background(), mApeer(t, mA), Request{
 		Op: OpLeaseState, Scope: lease.ScopeSigning,
 		LeasePub: mB.pubHex(), Keys: mB.keysSnapshot(),
 	})

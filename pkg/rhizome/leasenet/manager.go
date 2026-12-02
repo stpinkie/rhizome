@@ -243,8 +243,11 @@ func (m *Manager) nextSeq(scope string) uint64 {
 
 // ── Request/response ops ──────────────────────────────────────────────
 
-// HandleRequest processes one inbound request/response op.
-func (m *Manager) HandleRequest(from peer.ID, req Request) Response {
+// HandleRequest processes one inbound request/response op. ctx is the
+// transport's daemon-lifetime context — request handlers derive
+// per-operation timeouts from it (no per-request ctx exists on the
+// libp2p stream; client-side cancel does not propagate).
+func (m *Manager) HandleRequest(ctx context.Context, from peer.ID, req Request) Response {
 	m.learnKeys(from, req.LeasePub, req.Keys)
 	m.touch(from)
 
@@ -258,7 +261,7 @@ func (m *Manager) HandleRequest(from peer.ID, req Request) Response {
 	case OpChainEntries:
 		return m.handleChainEntries(req.Scope, req.FromSeq, req.Limit)
 	case OpForwardWrite:
-		return m.handleForwardWrite(from, req)
+		return m.handleForwardWrite(ctx, from, req)
 	default:
 		return Response{OK: false, Error: fmt.Sprintf("unknown op %q", req.Op)}
 	}

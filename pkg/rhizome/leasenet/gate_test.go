@@ -139,7 +139,7 @@ func TestForwardWriteRejectsStaleEpoch(t *testing.T) {
 	payload := []byte("x")
 	sig := ed25519.Sign(mB.cfg.LeasePriv,
 		forwardSigPayload(lease.ScopeWorkspace, badEpoch, "fs_write", payload))
-	resp := mA.HandleRequest(mApeer(t, mB), Request{
+	resp := mA.HandleRequest(context.Background(), mApeer(t, mB), Request{
 		Op: OpForwardWrite, Scope: lease.ScopeWorkspace,
 		WriteOp: "fs_write", WritePayload: base64.StdEncoding.EncodeToString(payload),
 		WriteSig:   hex.EncodeToString(sig),
