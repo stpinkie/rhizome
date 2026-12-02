@@ -20,6 +20,8 @@ import (
 	"time"
 
 	"github.com/stpinkie/rhizome/pkg/fileutil"
+	"github.com/stpinkie/rhizome/pkg/rhizome/lease"
+	"github.com/stpinkie/rhizome/pkg/rhizome/leasegate"
 )
 
 // The pending-approval queue is the signing gate: gated tools enqueue a
@@ -294,6 +296,15 @@ func (s *PendingStore) ExecuteApproved(ctx context.Context, id string,
 	fail := func(err error) (*PendingEntry, error) {
 		done, _ := s.Complete(id, "", "", err)
 		return done, err
+	}
+	// A2 fencing gate (docs/design/lease-resume.md): signing is a fenced
+	// scope — only the current lease-holder may execute approved requests,
+	// and each execution is appended to the signing hash chain.
+	if err := leasegate.Check(
+		lease.ScopeSigning, "sign",
+		leasegate.HashPayload(lease.ScopeSigning, "sign", id, string(e.Kind)),
+	); err != nil {
+		return fail(err)
 	}
 	priv, err := wallets.PrivateKey(e.From)
 	if err != nil {

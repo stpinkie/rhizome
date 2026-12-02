@@ -24,6 +24,8 @@ import (
 	"github.com/stpinkie/rhizome/pkg/logger"
 	providercommon "github.com/stpinkie/rhizome/pkg/providers/common"
 	"github.com/stpinkie/rhizome/pkg/redact"
+	"github.com/stpinkie/rhizome/pkg/rhizome/lease"
+	"github.com/stpinkie/rhizome/pkg/rhizome/leasegate"
 )
 
 // rrCounter is a global counter for round-robin load balancing across models.
@@ -180,6 +182,12 @@ type MeshConfig struct {
 	// ~/.rhizome/mesh-activity.jsonl (size-rotated like the audit trail) so
 	// `mesh activity --since` reads back across restarts. Defaults to true.
 	ActivityLog bool `json:"activity_log"`
+
+	// Lease configures A2 boot authority (docs/design/lease-resume.md):
+	// per-scope leases, fencing epochs, and the signed hash-chained log.
+	// Disabled by default; when enabled the daemon campaigns for all
+	// scopes and gates workspace/signing/config writes on holding them.
+	Lease MeshLeaseConfig `json:"lease,omitempty"`
 	// ScoreHalfLife is the read-time decay window for peer scores: a peer's
 	// recorded successes/failures halve in weight per idle half-life since it
 	// was last seen. Defaults to 168h (one week); 0 disables decay.
@@ -461,6 +469,20 @@ func (m *MeshConfig) UnmarshalJSON(data []byte) error {
 		m.ScoreHalfLife = d
 	}
 	return nil
+}
+
+// MeshLeaseConfig controls A2 lease/fencing behavior (mesh.lease.*).
+type MeshLeaseConfig struct {
+	// Enabled turns on lease authority: the daemon replicates lease
+	// records, campaigns for unheld scopes, and installs write gates.
+	Enabled bool `json:"enabled,omitempty"`
+	// TTL is lease validity; Heartbeat the renew cadence. Defaults 10s/3s.
+	TTL       time.Duration `json:"ttl,omitempty"`
+	Heartbeat time.Duration `json:"heartbeat,omitempty"`
+	// ChainMaxBytes/ChainKeep bound per-scope hash-chain segment size and
+	// retained generations. Defaults 10 MiB / 3.
+	ChainMaxBytes int64 `json:"chain_max_bytes,omitempty"`
+	ChainKeep     int   `json:"chain_keep,omitempty"`
 }
 
 // Mesh participation tiers for MeshConfig.Role.
@@ -3093,15 +3115,24 @@ func SaveConfig(path string, cfg *Config) error {
 	}()
 	cfg.ModelList = collapsedModels
 
+	data, err := json.MarshalIndent(cfg, "", "  ")
+	if err != nil {
+		return err
+	}
+	// A2 fencing gate (docs/design/lease-resume.md): config writes are a
+	// fenced scope. No-op unless the daemon installed a lease gate.
+	if err := leasegate.Check(
+		lease.ScopeConfig, "config_save",
+		leasegate.HashPayload(lease.ScopeConfig, "config_save", path, string(data)),
+	); err != nil {
+		return err
+	}
+
 	if err := saveSecurityConfig(securityPath(path), cfg); err != nil {
 		logger.ErrorCF("config", "cannot save .security.yml", map[string]any{"error": err})
 		return err
 	}
 
-	data, err := json.MarshalIndent(cfg, "", "  ")
-	if err != nil {
-		return err
-	}
 	return fileutil.WriteFileAtomic(path, data, 0o600)
 }
 

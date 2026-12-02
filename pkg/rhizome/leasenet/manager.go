@@ -689,6 +689,22 @@ func (m *Manager) renewAll() {
 			LeasePub: m.pubHex(), Keys: m.keysSnapshot(), At: now,
 		})
 	}
+
+	// Campaign for every scope that is unheld, released, or expired —
+	// automatic failover (design §3): any node may claim an expired
+	// scope and the deterministic epoch+peer-ID tie-break converges
+	// racing campaigns. Takeover bound ≈ TTL + Heartbeat.
+	for _, scope := range m.cfg.Scopes {
+		m.mu.Lock()
+		rec := m.records[scope]
+		m.mu.Unlock()
+		if rec != nil && !rec.Released && rec.ValidAt(now.Unix()) {
+			continue // validly held — by us or a peer
+		}
+		if _, _, err := m.Acquire(scope); err != nil {
+			continue // regression vs an unseen newer record — retry next tick
+		}
+	}
 }
 
 // AppendEntry appends a write to the scope's hash chain under the current

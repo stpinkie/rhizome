@@ -221,6 +221,14 @@ func NewDaemonCommand() *cobra.Command {
 				)
 			}
 
+			// A2 lease authority (docs/design/lease-resume.md): per-scope
+			// leases + fencing. Requires the mesh; mesh.lease.enabled gates it.
+			if rhizomeMesh != nil && cfg.Mesh.Lease.Enabled {
+				if err := startLeaseAuthority(ctx, node, derived, home, cfg.Mesh.Lease); err != nil {
+					fmt.Fprintf(os.Stderr, "lease authority failed to start: %v\n", err)
+				}
+			}
+
 			// acp.server.remote on the headless path: with --no-gateway there
 			// is no gateway agent loop, so a dedicated headless runtime backs
 			// the RemoteMux. With the gateway up it serves on the gateway loop.

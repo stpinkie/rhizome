@@ -20,6 +20,8 @@ import (
 
 	"github.com/stpinkie/rhizome/pkg/fileutil"
 	"github.com/stpinkie/rhizome/pkg/logger"
+	"github.com/stpinkie/rhizome/pkg/rhizome/lease"
+	"github.com/stpinkie/rhizome/pkg/rhizome/leasegate"
 )
 
 const MaxReadFileSize = 64 * 1024 // 64KB limit to avoid context overflow
@@ -1091,6 +1093,15 @@ func (h *hostFs) ReadDir(path string) ([]os.DirEntry, error) {
 }
 
 func (h *hostFs) WriteFile(path string, data []byte) error {
+	// A2 fencing gate (docs/design/lease-resume.md): when the daemon has
+	// lease authority enabled this rejects writes on non-holders and
+	// appends the write to the workspace hash chain. No-op otherwise.
+	if err := leasegate.Check(
+		lease.ScopeWorkspace, "fs_write",
+		leasegate.HashPayload(lease.ScopeWorkspace, "fs_write", path, string(data)),
+	); err != nil {
+		return err
+	}
 	// Use unified atomic write utility with explicit sync for flash storage reliability.
 	// Using 0o600 (owner read/write only) for secure default permissions.
 	return fileutil.WriteFileAtomic(path, data, 0o600)
@@ -1160,6 +1171,12 @@ func (r *sandboxFs) ReadFile(path string) ([]byte, error) {
 }
 
 func (r *sandboxFs) WriteFile(path string, data []byte) error {
+	if err := leasegate.Check(
+		lease.ScopeWorkspace, "fs_write",
+		leasegate.HashPayload(lease.ScopeWorkspace, "fs_write", path, string(data)),
+	); err != nil {
+		return err
+	}
 	return r.execute(path, func(root *os.Root, relPath string) error {
 		dir := filepath.Dir(relPath)
 		if dir != "." && dir != "/" {
