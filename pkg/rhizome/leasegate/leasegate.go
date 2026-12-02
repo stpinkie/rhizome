@@ -14,14 +14,17 @@ package leasegate
 import (
 	"crypto/sha256"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"sync/atomic"
 )
 
 // GateFunc validates and records a fenced write. scope is a lease scope
 // (lease.ScopeWorkspace etc.), op a short verb, payload the canonical
-// write payload. Returning a non-nil error rejects the write.
-type GateFunc func(scope, op string, payload []byte) error
+// write payload. Returning a non-nil error rejects the write. The result
+// carries the holder's executor output when the write was forwarded —
+// nil for locally-executed writes and fire-and-forget surfaces.
+type GateFunc func(scope, op string, payload []byte) (json.RawMessage, error)
 
 var gate atomic.Value // stores GateFunc
 
@@ -34,14 +37,15 @@ func Install(f GateFunc) {
 	gate.Store(f)
 }
 
-// Check runs the installed gate, or returns nil when none is installed.
-func Check(scope, op string, payload []byte) error {
+// Check runs the installed gate, or returns (nil, nil) when none is
+// installed. Surfaces that don't need the holder's result may discard it.
+func Check(scope, op string, payload []byte) (json.RawMessage, error) {
 	if v := gate.Load(); v != nil {
 		if f, ok := v.(GateFunc); ok && f != nil {
 			return f(scope, op, payload)
 		}
 	}
-	return nil
+	return nil, nil
 }
 
 // HashPayload returns the chain commitment for a write: sha256 over

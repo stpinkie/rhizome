@@ -2,6 +2,7 @@ package leasenet
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"time"
 
@@ -19,23 +20,24 @@ const forwardTimeout = 15 * time.Second
 //   - non-holder → forward the write to the current holder over
 //     /rhizome/lease/1.0.0; unreachable/no-record → ErrNoLease
 func GateFor(m *Manager) leasegate.GateFunc {
-	return func(scope, op string, payload []byte) error {
+	return func(scope, op string, payload []byte) (json.RawMessage, error) {
 		if m.Fenced(scope) {
-			return leasegate.ErrFenced
+			return nil, leasegate.ErrFenced
 		}
 		if m.Holds(scope) {
 			if _, err := m.AppendEntry(scope, op,
 				leasegate.HashPayload(scope, op, payload)); err != nil {
-				return err
+				return nil, err
 			}
-			return nil
+			return nil, nil
 		}
 		ctx, cancel := context.WithTimeout(context.Background(), forwardTimeout)
 		defer cancel()
-		if _, err := m.ForwardWrite(ctx, scope, op, payload); err != nil {
-			return fmt.Errorf("%w: %v", leasegate.ErrNoLease, err)
+		res, err := m.ForwardWrite(ctx, scope, op, payload)
+		if err != nil {
+			return nil, fmt.Errorf("%w: %v", leasegate.ErrNoLease, err)
 		}
-		return nil
+		return res, nil
 	}
 }
 

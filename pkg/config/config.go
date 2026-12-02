@@ -3121,7 +3121,7 @@ func SaveConfig(path string, cfg *Config) error {
 	}
 	// A2 fencing gate (docs/design/lease-resume.md): config writes are a
 	// fenced scope. No-op unless the daemon installed a lease gate.
-	if err := leasegate.Check(
+	if _, err := leasegate.Check(
 		lease.ScopeConfig, "config_save",
 		append([]byte(path+"\x00"), data...),
 	); err != nil {

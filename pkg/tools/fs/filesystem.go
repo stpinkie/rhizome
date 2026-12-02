@@ -1096,7 +1096,7 @@ func (h *hostFs) WriteFile(path string, data []byte) error {
 	// A2 fencing gate (docs/design/lease-resume.md): when the daemon has
 	// lease authority enabled this rejects writes on non-holders and
 	// appends the write to the workspace hash chain. No-op otherwise.
-	if err := leasegate.Check(
+	if _, err := leasegate.Check(
 		lease.ScopeWorkspace, "fs_write",
 		append([]byte(path+"\x00"), data...),
 	); err != nil {
@@ -1171,7 +1171,7 @@ func (r *sandboxFs) ReadFile(path string) ([]byte, error) {
 }
 
 func (r *sandboxFs) WriteFile(path string, data []byte) error {
-	if err := leasegate.Check(
+	if _, err := leasegate.Check(
 		lease.ScopeWorkspace, "fs_write",
 		append([]byte(path+"\x00"), data...),
 	); err != nil {

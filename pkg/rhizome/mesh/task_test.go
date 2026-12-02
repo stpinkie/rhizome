@@ -2,6 +2,7 @@ package mesh
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"testing"
 	"time"
@@ -378,8 +379,8 @@ func TestTaskSubmitNoLeaseRejection(t *testing.T) {
 
 	// Simulate a daemon without the tasks lease: every fenced write is
 	// rejected, so remote submissions must bounce with no_lease:.
-	leasegate.Install(func(scope, op string, payload []byte) error {
-		return leasegate.ErrNoLease
+	leasegate.Install(func(scope, op string, payload []byte) (json.RawMessage, error) {
+		return nil, leasegate.ErrNoLease
 	})
 	t.Cleanup(func() { leasegate.Install(nil) })
 

@@ -164,7 +164,7 @@ func (m *Mesh) handleTaskSubmit(from peer.ID, req agenttask.Request, started tim
 	// rejects with the stable "no_lease:" class so the caller's failover
 	// loop moves to the next candidate (ultimately the lease-holder).
 	// No-op unless the daemon installed a lease gate.
-	if err := leasegate.Check(
+	if _, err := leasegate.Check(
 		lease.ScopeTasks, "task_submit",
 		[]byte(req.CorrelationID+"\x00"+req.TargetAgentID),
 	); err != nil {

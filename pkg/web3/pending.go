@@ -300,7 +300,7 @@ func (s *PendingStore) ExecuteApproved(ctx context.Context, id string,
 	// A2 fencing gate (docs/design/lease-resume.md): signing is a fenced
 	// scope — only the current lease-holder may execute approved requests,
 	// and each execution is appended to the signing hash chain.
-	if err := leasegate.Check(
+	if _, err := leasegate.Check(
 		lease.ScopeSigning, "sign",
 		[]byte(id+"\x00"+string(e.Kind)),
 	); err != nil {

@@ -22,7 +22,7 @@ func TestGateRejectsNonHolder(t *testing.T) {
 	mA, _ := newPair(t, ctx)
 
 	gate := GateFor(mA)
-	err := gate(lease.ScopeWorkspace, "fs_write", []byte("hash1"))
+	_, err := gate(lease.ScopeWorkspace, "fs_write", []byte("hash1"))
 	require.ErrorIs(t, err, leasegate.ErrNoLease)
 }
 
@@ -36,8 +36,10 @@ func TestGateAcceptsAndChainsForHolder(t *testing.T) {
 	require.True(t, held)
 
 	gate := GateFor(mA)
-	require.NoError(t, gate(lease.ScopeWorkspace, "fs_write", []byte("hash1")))
-	require.NoError(t, gate(lease.ScopeWorkspace, "fs_write", []byte("hash2")))
+	_, err = gate(lease.ScopeWorkspace, "fs_write", []byte("hash1"))
+	require.NoError(t, err)
+	_, err = gate(lease.ScopeWorkspace, "fs_write", []byte("hash2"))
+	require.NoError(t, err)
 
 	s, err := mA.storeFor(lease.ScopeWorkspace)
 	require.NoError(t, err)
@@ -59,7 +61,7 @@ func TestGateRejectsWhenFenced(t *testing.T) {
 	mA.lastContact = time.Now().Add(-time.Minute)
 	mA.mu.Unlock()
 
-	err = GateFor(mA)(lease.ScopeWorkspace, "fs_write", []byte("hash1"))
+	_, err = GateFor(mA)(lease.ScopeWorkspace, "fs_write", []byte("hash1"))
 	require.ErrorIs(t, err, leasegate.ErrFenced)
 }
 
@@ -100,7 +102,9 @@ func TestForwardWriteReachesHolder(t *testing.T) {
 
 	// B is not the holder — its gate must forward to A.
 	gateB := GateFor(mB)
-	require.NoError(t, gateB(lease.ScopeWorkspace, "fs_write", []byte("notes.txt\x00hello")))
+	res, err := gateB(lease.ScopeWorkspace, "fs_write", []byte("notes.txt\x00hello"))
+	require.NoError(t, err)
+	require.JSONEq(t, `{"ok":true}`, string(res))
 
 	waitFor(t, "executor invoked", func() bool { return gotOp != "" })
 	require.Equal(t, "fs_write", gotOp)
