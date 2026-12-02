@@ -8,11 +8,22 @@
 > `archive/pre-alignment` branch, bucket C is inherited harness utility.
 > Sprint-level open items live in [.todo.md](.todo.md).
 
-## The one milestone: two-node lease/resume demo
+## The milestone: two-node lease/resume demo — **PROVEN**
 
-**Boot authority (ALIGNMENT.md A2) is the research question the project
-turns on — everything else is built or parked.** This milestone proves it
-end to end on real hardware: two nodes, one lease, a kill, a takeover.
+**Boot authority (ALIGNMENT.md A2) was the research question the
+project turned on.** It is now demonstrated end to end on real
+hardware: `scripts/demo-lease.sh` runs two daemons, kills the
+lease-holder with SIGKILL, and asserts takeover within N=20s
+(observed ~9s), epoch advancement, stale-epoch fencing after restart,
+and contiguous hash-chains — all checks passing. Design:
+[docs/design/lease-resume.md](docs/design/lease-resume.md); build
+landed on `aligned` (§13 steps 1–7, commits `be301c55`..`1e5cbc6d`).
+
+Caveats carried forward from the honest-limits section below and the
+design doc: the demo proves two-node honest-peer fencing only (not
+BFT); `mesh.lease.enabled` defaults off; forwarded **signing** writes
+reject in v1 (the result can't return through the error-only gate —
+fs/config forwarding works).
 
 ### What gets built
 
@@ -29,7 +40,8 @@ end to end on real hardware: two nodes, one lease, a kill, a takeover.
   chooses availability and reconciles via hash-chain after partition
   heals.
 - **Signed hash-chained log**: appended only by the current
-  lease-holder (currently `[NOT BUILT]` — plain JSONL trails exist).
+  lease-holder — `pkg/rhizome/lease` `Store` (per-scope JSONL chains,
+  segment rotation, `AddRemote` merge).
 
 ### Success criteria — the demo
 

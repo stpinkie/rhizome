@@ -107,8 +107,9 @@ exposure required. There is no hosted service and no account.
 **Honest status**
 
 - Boot authority — lease election, fencing epochs, single-writer
-  arbitration — is the active research milestone (see `ROADMAP.md`);
-  it is **not yet built**.
+  arbitration — is **built and demo-proven** for two honest nodes
+  (`mesh.lease.enabled`, off by default; see `ROADMAP.md` and
+  `docs/design/lease-resume.md`). It is not Byzantine fault tolerance.
 - A cross-user agent market was explored and is **parked**; see the
   `archive/pre-alignment` branch.
 

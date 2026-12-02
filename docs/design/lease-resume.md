@@ -370,8 +370,27 @@ remains is pure implementation per §13.
    `LeaseRecord`/`AcceptRecord`, `DeriveKey`, `Clock`, `Store` with
    rotation + `AddRemote` merge; 13 unit tests green.
 2. `/rhizome/lease/1.0.0` protocol + lease directory replication.
+   **DONE** (`a27efa2f`) — `pkg/rhizome/leasenet`: transport
+   (request/response + gossip), Manager (acquire/renew/release,
+   gossip directory, chain replication), `AcceptRecord`/`AddRemote`
+   funnel; 7 two-host integration tests green.
 3. Fencing gate in `pkg/tools/fs`, `pkg/web3/pending.go`, config writes.
-4. Task gating in `agenttask`/`mesh` dispatch.
-5. Surface forwarding (`ForwardWrite`) in gateway/CLI.
+   **DONE** (`82f11306`) — `mesh.lease.*` config (disabled by default),
+   `pkg/rhizome/leasegate` process-wide gate, daemon `startLeaseAuthority`,
+   gates on workspace/signing/config writes, campaign-on-heartbeat
+   failover (~TTL+heartbeat takeover bound).
+4. Task gating in `agenttask`/`mesh` dispatch. **DONE** (`e63f7e91`) —
+   `tasks` scope admission check, `no_lease:` reject class routed
+   through the existing failover path.
+5. Surface forwarding (`ForwardWrite`) in gateway/CLI. **DONE**
+   (`39efd53c`) — `leasenet/forward.go`, holder-side epoch+sender-signature
+   verification, executor registry; fs_write/config_save forwarded,
+   signing stays local-only (result can't return through the error-only
+   gate — documented v1 limitation).
 6. `swarm.Epoch` → `CoordinatorEpoch` rename (wire tag unchanged).
-7. Demo script + recorded run.
+   **DONE** (`1577bcf7`).
+7. Demo script + recorded run. **DONE** (`1e5cbc6d`) —
+   `scripts/demo-lease.sh`: two daemons, kill -9 holder, takeover ~9s
+   ≤ N=20s, epoch advancement, post-restart convergence, contiguous
+   chain seqs — all checks passing. Caught and fixed two real bugs:
+   `NewTransport` self-attach and daemon `transport.Start` goroutine.
