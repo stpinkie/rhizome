@@ -145,12 +145,18 @@ contiguous chains. `mesh.lease.enabled` defaults **off**.
      **[EXISTS]** for agent sends (`web3_send`/`web3_sign` → pending queue).
   2. verify inclusion via light client + confirmation threshold.
      **[PARTIAL]** — `waitConfirmed`/`confDepth` polling exists
-     (`pkg/settlement/rpc.go`, `pkg/web3/watch.go`); no light-client
-     Merkle-proof verification.
+     (`pkg/settlement/rpc.go`, `pkg/web3/watch.go`); state-trie proof
+     verification landed (`pkg/web3/proof.go`, eth_getProof walk) but
+     receipt/payload inclusion and send-time wiring remain.
   3. timeout → recompute gas, resubmit **same nonce** — thermostat, never
-     RBF war. **[NOT BUILT]** — no nonce-resubmit logic exists.
-  4. reconcile pending txs against receipts. **[PARTIAL]** —
-     `web3_send_status`/receipt decode exist; no systematic reconciliation.
+     RBF war. **[EXISTS]** — `PendingReconciler` re-broadcasts stored
+     signed bytes (`raw_tx`) on a 2m/8-attempt thermostat
+     (`pkg/web3/reconcile.go`); gas is fixed at signing, so resubmission
+     is byte-identical same-nonce.
+  4. reconcile pending txs against receipts. **[EXISTS]** — the
+     reconciler sweeps every `StatusSent` entry each tick, stamping
+     `confirmed_at`/`confirmed_block` from receipts and resubmitting
+     dropped broadcasts.
 - `web3_*` agent tools — all 18 inventoried and tagged **A4** (reads,
   contract call/send, ERC-20/721, ENS, watch, gated send/sign/approve,
   wallet/pending/status). `pkg/web3` library stays A4; bucket-B packages

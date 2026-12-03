@@ -69,18 +69,19 @@ const (
 )
 
 type services struct {
-	CronService      *cron.CronService
-	HeartbeatService *heartbeat.HeartbeatService
-	MediaStore       media.MediaStore
-	ChannelManager   *channels.Manager
-	DeviceService    *devices.Service
-	HealthServer     *health.Server
-	ACPManager       *acp.ClientManager
-	VoiceAgentCancel context.CancelFunc
-	Web3WatchCancel  context.CancelFunc
-	manualReloadChan chan struct{}
-	reloading        atomic.Bool
-	authToken        string
+	CronService         *cron.CronService
+	HeartbeatService    *heartbeat.HeartbeatService
+	MediaStore          media.MediaStore
+	ChannelManager      *channels.Manager
+	DeviceService       *devices.Service
+	HealthServer        *health.Server
+	ACPManager          *acp.ClientManager
+	VoiceAgentCancel    context.CancelFunc
+	Web3WatchCancel     context.CancelFunc
+	Web3ReconcileCancel context.CancelFunc
+	manualReloadChan    chan struct{}
+	reloading           atomic.Bool
+	authToken           string
 }
 
 type startupBlockedProvider struct {
@@ -813,8 +814,11 @@ func setupAndStartServices(
 		}
 	}
 
-	// Log watches poll eth_getLogs into web3.event runtime events.
-	if cfg.Tools.Web3.Enabled && len(cfg.Tools.Web3.Watches) > 0 {
+	// Log watches poll eth_getLogs into web3.event runtime events, and the
+	// pending-tx reconciler sweeps broadcast entries — both need the
+	// signing stack's shared pending store, so the stack opens whenever
+	// web3 is enabled (watches only run when configured).
+	if cfg.Tools.Web3.Enabled {
 		stack, werr := web3.OpenSigningStack(homePath, &cfg.Tools.Web3.Signing)
 		if werr == nil {
 			bus := agentLoop.RuntimeEventBus()
@@ -833,13 +837,22 @@ func setupAndStartServices(
 						Attrs:    attrs,
 					})
 				})
+			var watchCtx context.Context
+			var watchCancel context.CancelFunc
 			if runner.Len() > 0 {
-				watchCtx, watchCancel := context.WithCancel(context.Background())
+				watchCtx, watchCancel = context.WithCancel(context.Background())
 				runningServices.Web3WatchCancel = watchCancel
 				go runner.Run(watchCtx)
 				logger.InfoCF("web3", "log watches started",
 					map[string]any{"count": runner.Len()})
 			}
+			// Reconcile broadcast txs: confirm receipts and resubmit
+			// dropped mempool entries with identical signed bytes. Own
+			// cancel so the sweep stops even with no watches configured.
+			reconcileCtx, reconcileCancel := context.WithCancel(context.Background())
+			runningServices.Web3ReconcileCancel = reconcileCancel
+			go web3.NewPendingReconciler(
+				stack.Pending, web3.NewProvider(cfg)).Run(reconcileCtx)
 		}
 	}
 
@@ -891,6 +904,9 @@ func stopAndCleanupServices(runningServices *services, shutdownTimeout time.Dura
 	}
 	if runningServices.Web3WatchCancel != nil {
 		runningServices.Web3WatchCancel()
+	}
+	if runningServices.Web3ReconcileCancel != nil {
+		runningServices.Web3ReconcileCancel()
 	}
 	if runningServices.DeviceService != nil {
 		runningServices.DeviceService.Stop()
