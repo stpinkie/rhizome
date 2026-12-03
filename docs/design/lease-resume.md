@@ -436,9 +436,14 @@ As built:
   `<RHIZOME_HOME>/session-home/` (`homes/`, `events/`, `replicas/`).
 - **Transport**: signed `/rhizome/session-home/1.0.0` requests
   (`OpLookup/OpWrite/OpEvents/OpSnapshot/OpInterest/OpDelete/
-  OpMigBegin/OpMigCommit/OpHome`) with nonce+timestamp replay checks,
-  trust gating, and rate limits — same pattern as the skill protocol.
-  `SessionBundle` payloads move over `/rhizome/blob/1.0.0`.
+  OpMigBegin/OpMigCommit/OpHome/OpPush`) with nonce+timestamp replay
+  checks, trust gating, and rate limits — same pattern as the skill
+  protocol. `SessionBundle` payloads move over `/rhizome/blob/1.0.0`.
+- **Replica push**: after each home-side write the home fans the new
+  `SessionEvent` out to registered replicas (`OpPush`, best-effort and
+  async). Receivers verify the event hash and apply only an event that
+  extends their cursor by exactly one seq in the same epoch — gaps,
+  foreign epochs, and missing cursors fall back to `EnsureFresh` pull.
 - **Single writer, pinned migration**: writes route to `HomePeer`; no
   auto-failover. `Migrate` runs a 3-phase pinned migration
   (`mig_begin` snapshot handoff → `mig_commit` home-change event fans
@@ -452,9 +457,11 @@ As built:
   `max_snapshot_bytes`, `event_retention`, `fetch_timeout`,
   `write_timeout`; capability advert `allows.session_home`.
 - **Surfaces**: `rhizome mesh session list|get|history|migrate|delete`
-  (daemon endpoints `/network/session-home/*`), and the web backend
-  proxies session detail/delete through the daemon when enabled so reads
-  hit a fresh replica and deletes reach the home peer.
+  (daemon endpoints `/network/session-home/*`), the web backend proxies
+  session detail/delete through the daemon when enabled so reads
+  hit a fresh replica and deletes reach the home peer, and the Network
+  page's Session Home panel (`/api/network/session-home*`) shows
+  home/epoch/seq/replicas/health with migrate + snapshot actions.
 
 ### Signing replication notes (as built)
 

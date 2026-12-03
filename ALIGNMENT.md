@@ -49,16 +49,20 @@ pretending to be core.
   seed vault (`pkg/rhizome/identity/seed.go`, KeyProvider keyring/scrypt)
   and web3 wallets derive BIP44 `m/44'/60'/0'/0/<i>` secp256k1 keys from
   it (`pkg/web3/bip32.go`) — same-mnemonic devices share wallets with no
-  secret replication. The broader domain-separated multi-path scheme
-  (session keys etc.) remains **[NOT BUILT]**. The key that syncs state
+  secret replication. Domain-separated multi-path derivation is now
+  **[EXISTS]** — `identity.DerivePurpose` derives purpose keys under
+  `m/44'/coin'/purpose'/index'` (session/commit/channel), leaving the
+  node path stable. The key that syncs state
   must never be the key that spends — funds keys derive from the seed,
   not the node/lease keys.
 - State sync: git-style merge, blob dedup. **[EXISTS]** —
   `pkg/rhizome/sync` (go-git packfile transport, deterministic commits),
   `pkg/rhizome/merge` (diff3 three-way), `pkg/rhizome/blob` (offset-resume,
   dedup, `.partial-<hash>` staging). Signed manifests for *state*:
-  **[PARTIAL]** — agent manifests are signed (`pkg/rhizome/agentmanifest`)
-  but workspace commits are unsigned.
+  **[EXISTS]** — agent manifests are signed (`pkg/rhizome/agentmanifest`)
+  and workspace commits now carry node-signed manifests
+  (`pkg/rhizome/sync/manifest.go`, PurposeCommit-derived key: commit +
+  tree hashes, parents, timestamp).
 - Signed **hash-chained log** — appended only by the current lease-holder.
   **[EXISTS]** — `pkg/rhizome/lease` `Store`: per-scope JSONL chains,
   prev-hash links, size-capped segment rotation, `AddRemote` merge,
@@ -114,13 +118,17 @@ contiguous chains. `mesh.lease.enabled` defaults **off**.
 ### A3. Inference mesh (GPU serving)
 
 - A GPU node serves a llama.cpp **API** across the mesh — no weight
-  distribution, no firewall holes (libp2p transport only). **[PARTIAL]** —
+  distribution, no firewall holes (libp2p transport only). **[EXISTS]** —
   `llama-cpp`/`llama-cpp-vulkan` catalog modules (ondemand, digest-pinned
-  weights, `module start`); serving composition across a real mesh hop is
-  untested.
+  weights, `module start`); mesh-hop serving is test-covered
+  (`TestMeshHopInferenceServing`: delegate → serving peer → stub
+  llama.cpp endpoint → usage report back).
 - Discovery via existing DHT + capability manifests. **[EXISTS]**.
-  Auth via signed capability tokens. **[PARTIAL]** — module bridge tokens
-  + mesh trust exist; no per-inference capability tokens.
+  Auth via signed capability tokens. **[PARTIAL→groundwork]** —
+  `InferenceToken` (pkg/rhizome/mesh/capability_token.go) mints/verifies
+  short-lived per-inference grants (issuer/subject/model/expiry);
+  module bridge tokens + mesh trust exist; tokens are not yet required
+  on the serving path.
 - **Metering, not billing** — usage counters for a trusted private fleet.
   **[EXISTS]** — `want_usage`/`usage` wire fields (Track 94). The paired
   economy that also meters is bucket B (parked) — do not conflate.
