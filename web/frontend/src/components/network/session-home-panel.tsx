@@ -1,4 +1,4 @@
-import { IconRefresh, IconSnapshot } from "@tabler/icons-react"
+import { IconCamera, IconRefresh } from "@tabler/icons-react"
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query"
 import { useState } from "react"
 import { useTranslation } from "react-i18next"
@@ -209,7 +209,7 @@ export function SessionHomePanel({ peers }: SessionHomePanelProps) {
                               })
                             }
                           >
-                            <IconSnapshot className="size-3" />
+                            <IconCamera className="size-3" />
                             {t("pages.network.snapshot", "Snapshot")}
                           </Button>
                         </div>
