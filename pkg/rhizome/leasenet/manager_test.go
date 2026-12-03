@@ -36,11 +36,16 @@ func leaseKey(t *testing.T) (ed25519.PrivateKey, ed25519.PublicKey) {
 }
 
 // newPair builds two connected managers, each with its own transport
-// started on ctx.
+// started on a child of ctx. The child is cancelled and transports are
+// drained in a cleanup registered after the TempDir calls, so it runs
+// before TempDir removal — Windows cannot delete files a live stream
+// handler is still writing (TestGateRejectsWhenFenced flake).
 func newPair(t *testing.T, ctx context.Context) (*Manager, *Manager) {
 	t.Helper()
-	hA, hB := newTestHosts(t, ctx)
+	pctx, pcancel := context.WithCancel(ctx)
+	hA, hB := newTestHosts(t, pctx)
 
+	var dones []chan struct{}
 	build := func(h host.Host, name string) *Manager {
 		priv, pub := leaseKey(t)
 		mgr, err := NewManager(ManagerConfig{
@@ -54,10 +59,23 @@ func newPair(t *testing.T, ctx context.Context) (*Manager, *Manager) {
 		require.NoError(t, err)
 		tr := NewTransport(h, mgr)
 		mgr.AttachTransport(tr)
-		go func() { _ = tr.Start(ctx) }()
+		done := make(chan struct{})
+		dones = append(dones, done)
+		go func() { _ = tr.Start(pctx); close(done) }()
 		return mgr
 	}
-	return build(hA, "a"), build(hB, "b")
+	mA, mB := build(hA, "a"), build(hB, "b")
+	t.Cleanup(func() {
+		pcancel()
+		for _, d := range dones {
+			<-d
+		}
+		// Stream handlers are not tracked by Transport.Start — give
+		// in-flight record/chain writes a beat to finish before the
+		// TempDir cleanups (registered earlier, run later in LIFO).
+		time.Sleep(150 * time.Millisecond)
+	})
+	return mA, mB
 }
 
 func waitFor(t *testing.T, what string, cond func() bool) {
