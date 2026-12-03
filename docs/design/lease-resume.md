@@ -414,17 +414,47 @@ Audit of every local write surface against the four v1 scopes
 | `keys.json`, `node.json`, seed vault | Local secrets under `RHIZOME_HOME` — never shared state; seed-derived keys make holder execution possible without replication |
 | Swarm blackboard/offers/runs | Declared out of v1 (§2) — own coordinator epoch already |
 
-### Session-home model `[NEXT MILESTONE — design only]`
+### Session-home model (implemented — `pkg/sessionhome`)
 
 Chat/session state is per-device today, which is why the `chat` scope was
-dropped. The agreed direction: **sessions have a home device** — the node
-that owns the session's authoritative history. "Follow chat" migrates the
-home (copy session files to the new home, update a replicated pointer);
-reads can come from any replica but appends only at home. This gives chat
-a single-writer property without a full lease — the home pointer itself
-can ride the `workspace`/`config`-class fencing or a lightweight session
-registry. To be designed and built as the next milestone after v1 gap
-closure; not part of this document's build order.
+dropped. The session-home model gives each agent session a **pinned home
+peer** that owns the authoritative history: all writes happen at home,
+replicas keep a local copy fed by signed, hash-chained events plus
+blob-stored `SessionBundle` snapshots, and reads serve a fresh local
+replica or fail with a retryable error when freshness cannot be
+established.
+
+As built:
+
+- **Scope**: JSONL-backed `session.SessionStore` sessions only
+  (`pkg/sessionhome/wrapper.go` decorates each agent's store; ACP/SubTurn
+  ephemeral sessions are out of scope).
+- **Records & log**: `HomeRecord{session, home_peer, epoch, seq,
+  snapshot_hash}` plus a per-session append-only `SessionEvent` log —
+  each event hash-chains (`sha256` over canonical JSON, `prev_hash`
+  link) so replicas detect gaps/forks. Persisted under
+  `<RHIZOME_HOME>/session-home/` (`homes/`, `events/`, `replicas/`).
+- **Transport**: signed `/rhizome/session-home/1.0.0` requests
+  (`OpLookup/OpWrite/OpEvents/OpSnapshot/OpInterest/OpDelete/
+  OpMigBegin/OpMigCommit/OpHome`) with nonce+timestamp replay checks,
+  trust gating, and rate limits — same pattern as the skill protocol.
+  `SessionBundle` payloads move over `/rhizome/blob/1.0.0`.
+- **Single writer, pinned migration**: writes route to `HomePeer`; no
+  auto-failover. `Migrate` runs a 3-phase pinned migration
+  (`mig_begin` snapshot handoff → `mig_commit` home-change event fans
+  out to replicas).
+- **Reads**: `GetHistoryContext`/`GetSummaryContext` on the wrapper run
+  `EnsureFresh` (event tail since the replica cursor, snapshot-first
+  when the cursor predates retention) and return `ErrRetryable` when the
+  home is unreachable — turn-critical paths in `pkg/agent` surface that
+  as a retryable turn failure instead of silently reading stale state.
+- **Config**: `mesh.session_home.enabled` (default on when mesh is on),
+  `max_snapshot_bytes`, `event_retention`, `fetch_timeout`,
+  `write_timeout`; capability advert `allows.session_home`.
+- **Surfaces**: `rhizome mesh session list|get|history|migrate|delete`
+  (daemon endpoints `/network/session-home/*`), and the web backend
+  proxies session detail/delete through the daemon when enabled so reads
+  hit a fresh replica and deletes reach the home peer.
 
 ### Signing replication notes (as built)
 

@@ -8,7 +8,7 @@ import (
 
 // Store defines an interface for persistent session storage.
 // Each method is an atomic operation — there is no separate Save() call.
-type Store interface {
+type Store interface { //nolint:interfacebloat // Delete joins the set for session-home replica removal.
 	// AddMessage appends a simple text message to a session.
 	AddMessage(ctx context.Context, sessionKey, role, content string) error
 
@@ -39,6 +39,10 @@ type Store interface {
 
 	// ListSessions returns all known session keys.
 	ListSessions() []string
+
+	// Delete removes all persisted state for a session. Missing sessions
+	// are not an error.
+	Delete(ctx context.Context, sessionKey string) error
 
 	// Close releases any resources held by the store.
 	Close() error

@@ -687,6 +687,13 @@ func DefaultMeshConfig() MeshConfig {
 			ChainMaxBytes: 10 << 20,
 			ChainKeep:     3,
 		},
+		SessionHome: MeshSessionHomeConfig{
+			Enabled:          true,
+			MaxSnapshotBytes: 32 << 20,
+			EventRetention:   4096,
+			FetchTimeout:     30 * time.Second,
+			WriteTimeout:     15 * time.Second,
+		},
 		ScoreHalfLife:     7 * 24 * time.Hour,
 		RequireSignedCaps: true,
 		BlobEnabled:       true,

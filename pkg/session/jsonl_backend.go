@@ -142,6 +142,14 @@ func (b *JSONLBackend) GetHistory(key string) []providers.Message {
 	return msgs
 }
 
+// GetHistoryContext is the error-returning history read. Turn-critical
+// callers use it so a persistence failure surfaces instead of silently
+// returning an empty history.
+func (b *JSONLBackend) GetHistoryContext(ctx context.Context, key string) ([]providers.Message, error) {
+	key = b.resolveSessionKey(key)
+	return b.store.GetHistory(ctx, key)
+}
+
 func (b *JSONLBackend) GetSummary(key string) string {
 	key = b.resolveSessionKey(key)
 	summary, err := b.store.GetSummary(context.Background(), key)
@@ -150,6 +158,19 @@ func (b *JSONLBackend) GetSummary(key string) string {
 		return ""
 	}
 	return summary
+}
+
+// GetSummaryContext is the error-returning summary read.
+func (b *JSONLBackend) GetSummaryContext(ctx context.Context, key string) (string, error) {
+	key = b.resolveSessionKey(key)
+	return b.store.GetSummary(ctx, key)
+}
+
+// Delete removes all persisted state for a session when the underlying
+// store supports deletion.
+func (b *JSONLBackend) Delete(key string) error {
+	key = b.resolveSessionKey(key)
+	return b.store.Delete(context.Background(), key)
 }
 
 func (b *JSONLBackend) SetSummary(key, summary string) {

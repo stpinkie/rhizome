@@ -28,6 +28,7 @@ func NewNetworkCommand() *cobra.Command {
 		NewAuditCommand(),
 		NewPairCommand(),
 		NewEconomyCommand(),
+		NewSessionCommand(),
 	)
 
 	return cmd

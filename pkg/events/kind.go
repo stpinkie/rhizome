@@ -198,6 +198,19 @@ const (
 	// KindMeshSkillPush is emitted when this node serves a skill bundle to a
 	// trusted peer.
 	KindMeshSkillPush Kind = "mesh.skill.push"
+	// KindMeshSessionHomeWrite is emitted when a session-home write is
+	// accepted or replicated.
+	KindMeshSessionHomeWrite Kind = "mesh.session_home.write"
+	// KindMeshSessionHomeRead is emitted when a session-home read serves or
+	// fetches session state.
+	KindMeshSessionHomeRead Kind = "mesh.session_home.read"
+	// KindMeshSessionHomeMigrate is emitted when a session home migration
+	// begins or commits.
+	KindMeshSessionHomeMigrate Kind = "mesh.session_home.migrate"
+	// KindMeshSessionHomeHome is emitted when a session home pointer changes.
+	KindMeshSessionHomeHome Kind = "mesh.session_home.home"
+	// KindMeshSessionHomeError is emitted when a session-home operation fails.
+	KindMeshSessionHomeError Kind = "mesh.session_home.error"
 
 	// Swarm events
 
@@ -331,6 +344,11 @@ var knownKinds = []Kind{
 	KindMeshPairFailed,
 	KindMeshSkillPull,
 	KindMeshSkillPush,
+	KindMeshSessionHomeWrite,
+	KindMeshSessionHomeRead,
+	KindMeshSessionHomeMigrate,
+	KindMeshSessionHomeHome,
+	KindMeshSessionHomeError,
 	KindSwarmJoined,
 	KindSwarmLeft,
 	KindSwarmMemberJoined,

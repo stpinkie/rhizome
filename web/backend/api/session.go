@@ -2,9 +2,13 @@ package api
 
 import (
 	"bufio"
+	"bytes"
+	"context"
 	"encoding/json"
 	"errors"
+	"io"
 	"net/http"
+	"net/url"
 	"os"
 	"path/filepath"
 	"sort"
@@ -894,6 +898,110 @@ func (h *Handler) handleListSessions(w http.ResponseWriter, r *http.Request) {
 	json.NewEncoder(w).Encode(items)
 }
 
+// sessionHomeEnabled reports whether mesh session-home routing is on —
+// when it is, session detail/delete must go through the daemon so reads
+// hit a fresh replica and deletes reach the pinned home peer.
+func (h *Handler) sessionHomeEnabled() bool {
+	cfg, err := config.LoadConfig(h.configPath)
+	if err != nil {
+		return false
+	}
+	return cfg.Mesh.Enabled && cfg.Mesh.SessionHome.Enabled
+}
+
+// sessionHomeFromGateway proxies one call to the daemon's
+// /network/session-home endpoints, returning the upstream status and body.
+func (h *Handler) sessionHomeFromGateway(
+	ctx context.Context,
+	method, path string,
+	body []byte,
+) (int, []byte, error) {
+	if !h.gatewayAvailableForProxy() {
+		return 0, nil, errDaemonRequired
+	}
+	gateway.mu.Lock()
+	pidData := gateway.pidData
+	gateway.mu.Unlock()
+	if pidData == nil {
+		return 0, nil, errDaemonRequired
+	}
+	u := h.gatewayProxyURL()
+	u.Path = path
+	req, err := http.NewRequestWithContext(ctx, method, u.String(), bytes.NewReader(body))
+	if err != nil {
+		return 0, nil, err
+	}
+	req.Header.Set("Authorization", "Bearer "+pidData.Token)
+	if body != nil {
+		req.Header.Set("Content-Type", "application/json")
+	}
+	resp, err := (&http.Client{Timeout: 30 * time.Second}).Do(req)
+	if err != nil {
+		return 0, nil, err
+	}
+	defer resp.Body.Close()
+	data, err := io.ReadAll(resp.Body)
+	if err != nil {
+		return 0, nil, err
+	}
+	return resp.StatusCode, data, nil
+}
+
+// trySessionHomeGet serves session detail from the daemon's session-home
+// endpoint when enabled. Returns true when the response was written.
+func (h *Handler) trySessionHomeGet(
+	w http.ResponseWriter,
+	r *http.Request,
+	sessionKey, sessionID string,
+	toolFeedbackMaxArgsLength int,
+) bool {
+	if !h.sessionHomeEnabled() {
+		return false
+	}
+	q := url.Values{}
+	q.Set("key", sessionKey)
+	status, body, err := h.sessionHomeFromGateway(
+		r.Context(), http.MethodGet, "/network/session-home/session/messages?"+q.Encode(), nil)
+	if err != nil || status != http.StatusOK {
+		return false
+	}
+	var resp struct {
+		History []providers.Message `json:"history"`
+		Summary string              `json:"summary"`
+		Record  struct {
+			UpdatedAt time.Time `json:"updated_at"`
+		} `json:"record"`
+	}
+	if err := json.Unmarshal(body, &resp); err != nil {
+		return false
+	}
+	sess := sessionFile{
+		Key:      sessionKey,
+		Messages: resp.History,
+		Summary:  resp.Summary,
+		Updated:  resp.Record.UpdatedAt,
+	}
+	if sess.Updated.IsZero() {
+		sess.Updated = time.Now()
+	}
+	sess.Created = sess.Updated
+	for i := range sess.Messages {
+		if sess.Messages[i].CreatedAt == nil {
+			sess.Messages[i].CreatedAt = &sess.Updated
+		}
+	}
+	messages := detailSessionMessages(sess.Messages, toolFeedbackMaxArgsLength)
+	w.Header().Set("Content-Type", "application/json")
+	_ = json.NewEncoder(w).Encode(map[string]any{
+		"id":       sessionID,
+		"messages": messages,
+		"summary":  sess.Summary,
+		"created":  sess.Created.Format(time.RFC3339),
+		"updated":  sess.Updated.Format(time.RFC3339),
+	})
+	return true
+}
+
 // handleGetSession returns the full message history for a specific session.
 //
 //	GET /api/sessions/{id}
@@ -914,6 +1022,10 @@ func (h *Handler) handleGetSession(w http.ResponseWriter, r *http.Request) {
 	var sess sessionFile
 	err = refErr
 	if refErr == nil {
+		// Session-home: serve the fresh replica via the daemon when enabled.
+		if h.trySessionHomeGet(w, r, ref.Key, sessionID, toolFeedbackMaxArgsLength) {
+			return
+		}
 		sess, err = h.readJSONLSession(dir, ref.Key)
 	}
 	if err == nil && isEmptySession(sess) {
@@ -969,6 +1081,31 @@ func (h *Handler) handleDeleteSession(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		http.Error(w, "failed to resolve sessions directory", http.StatusInternalServerError)
 		return
+	}
+
+	// Session-home: deletes must reach the pinned home peer through the
+	// daemon — a local-only delete would diverge from authoritative history.
+	if h.sessionHomeEnabled() {
+		if ref, err := h.findPicoJSONLSession(dir, sessionID); err == nil {
+			body, _ := json.Marshal(map[string]string{"key": ref.Key})
+			status, respBody, err := h.sessionHomeFromGateway(
+				r.Context(), http.MethodPost, "/network/session-home/session/delete", body)
+			if err != nil || status >= http.StatusInternalServerError {
+				respondNetworkError(w, http.StatusServiceUnavailable, errDaemonRequired.Error())
+				return
+			}
+			if status == http.StatusOK || status == http.StatusNoContent {
+				w.WriteHeader(http.StatusNoContent)
+				return
+			}
+			if status == http.StatusNotFound {
+				http.Error(w, "session not found", http.StatusNotFound)
+				return
+			}
+			http.Error(w, strings.TrimSpace(string(respBody)), http.StatusBadGateway)
+			return
+		}
+		// No session-home record for this key — fall through to local delete.
 	}
 
 	removed := false

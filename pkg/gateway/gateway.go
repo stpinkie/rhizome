@@ -229,6 +229,9 @@ func RunWithMesh(
 	if eventBus != nil {
 		agentLoopOpts = append(agentLoopOpts, agent.WithRuntimeEvents(eventBus))
 	}
+	if sh := currentSessionHome(); sh != nil {
+		agentLoopOpts = append(agentLoopOpts, agent.WithSessionHome(sh))
+	}
 	agentLoop := agent.NewAgentLoop(cfg, msgBus, provider, agentLoopOpts...)
 	mediaStore := media.NewFileMediaStoreWithCleanup(media.MediaCleanerConfig{
 		Enabled:  true,
@@ -767,6 +770,13 @@ func setupAndStartServices(
 	for _, path := range []string{"/network/skills", "/network/skills/"} {
 		if err = runningServices.ChannelManager.RegisterHTTPHandler(path, skillsHandler); err != nil {
 			return nil, fmt.Errorf("error registering network skills handler %s: %w", path, err)
+		}
+	}
+
+	sessionHomeHandler := newNetworkSessionHomeHandler(authToken)
+	for _, path := range []string{"/network/session-home", "/network/session-home/"} {
+		if err = runningServices.ChannelManager.RegisterHTTPHandler(path, sessionHomeHandler); err != nil {
+			return nil, fmt.Errorf("error registering network session-home handler %s: %w", path, err)
 		}
 	}
 
