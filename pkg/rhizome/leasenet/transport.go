@@ -3,6 +3,7 @@ package leasenet
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"sync"
 	"time"
@@ -31,6 +32,13 @@ type Transport struct {
 	host host.Host
 	mgr  *Manager
 	ctx  context.Context // daemon-lifetime ctx from Start; request handlers derive from it
+
+	// wg tracks in-flight stream handlers and subscribe readers — the
+	// goroutines that can write lease records/chains. closed (under mu)
+	// gates new Adds so Shutdown's Wait cannot race a late Add.
+	mu     sync.Mutex
+	closed bool
+	wg     sync.WaitGroup
 }
 
 // NewTransport creates a lease protocol transport bound to mgr and
@@ -46,7 +54,18 @@ func NewTransport(h host.Host, mgr *Manager) *Transport {
 // until ctx is done.
 func (t *Transport) Start(ctx context.Context) error {
 	t.ctx = ctx
-	t.host.SetStreamHandler(ProtocolID, t.handleStream)
+	t.host.SetStreamHandler(ProtocolID, func(s network.Stream) {
+		t.mu.Lock()
+		if t.closed {
+			t.mu.Unlock()
+			_ = s.Close()
+			return
+		}
+		t.wg.Add(1)
+		t.mu.Unlock()
+		defer t.wg.Done()
+		t.handleStream(s)
+	})
 	notify := &network.NotifyBundle{
 		ConnectedF: func(_ network.Network, c network.Conn) {
 			t.mgr.OnPeerConnected(ctx, c.RemotePeer())
@@ -65,6 +84,18 @@ func (t *Transport) Start(ctx context.Context) error {
 	<-ctx.Done()
 	t.host.RemoveStreamHandler(ProtocolID)
 	return ctx.Err()
+}
+
+// Shutdown stops accepting new stream work and blocks until all
+// in-flight handlers and subscribe readers have exited — the
+// deterministic drain tests need before removing TempDir state (no
+// sleep-based race). Production never calls it; ctx cancellation plus
+// process exit is the lifecycle there.
+func (t *Transport) Shutdown() {
+	t.mu.Lock()
+	t.closed = true
+	t.mu.Unlock()
+	t.wg.Wait()
 }
 
 // Call sends one request/response op to a peer.
@@ -128,9 +159,19 @@ func (t *Transport) Subscribe(
 
 	ctx, cancelCtx := context.WithCancel(ctx)
 	done := make(chan struct{})
+	t.mu.Lock()
+	if t.closed {
+		t.mu.Unlock()
+		cancelCtx()
+		_ = rc.Close()
+		return nil, errors.New("leasenet: transport closed")
+	}
+	t.wg.Add(2) // ctx-watch + event reader
+	t.mu.Unlock()
 	// Canceling ctx must tear down the stream — callers (OnPeerConnected)
 	// only hold the context cancel func.
 	go func() {
+		defer t.wg.Done()
 		select {
 		case <-ctx.Done():
 			_ = rc.Close()
@@ -138,6 +179,7 @@ func (t *Transport) Subscribe(
 		}
 	}()
 	go func() {
+		defer t.wg.Done()
 		defer close(done)
 		for {
 			typ, payload, err := rc.ReadFrame()
