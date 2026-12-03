@@ -436,3 +436,62 @@ var (
 	_ session.SessionStore = (*fakeStore)(nil)
 	_ Remote               = (*fakeRemote)(nil)
 )
+
+func pushEvent(t *testing.T, id SessionID, seq uint64, prev, content string) SessionEvent {
+	t.Helper()
+	ev := SessionEvent{
+		Session: id, Epoch: 1, Seq: seq, PrevHash: prev,
+		Author: "peer-b", HomePeer: "peer-b",
+		Op:        EventOp{Kind: EventMessage, Role: "user", Content: content},
+		CreatedAt: time.Now(),
+	}
+	if err := ev.ComputeHash(); err != nil {
+		t.Fatal(err)
+	}
+	return ev
+}
+
+func TestServicePushAppliesInOrder(t *testing.T) {
+	svc, local := newTestService(t, nil)
+	ctx := context.Background()
+	id := testID()
+
+	ev1 := pushEvent(t, id, 1, "", "first")
+	resp := svc.HandleRequest(ctx, "peer-b", &Request{Op: OpPush, Session: &id, Event: &ev1})
+	if !resp.OK {
+		t.Fatalf("push 1 rejected: %s", resp.Error)
+	}
+	ev2 := pushEvent(t, id, 2, ev1.Hash, "second")
+	resp = svc.HandleRequest(ctx, "peer-b", &Request{Op: OpPush, Session: &id, Event: &ev2})
+	if !resp.OK {
+		t.Fatalf("push 2 rejected: %s", resp.Error)
+	}
+	if len(local.history) != 2 {
+		t.Fatalf("history len = %d, want 2", len(local.history))
+	}
+	st, ok, err := svc.Store().LoadReplicaState(ctx, id, "peer-a")
+	if err != nil || !ok || st.Seq != 2 {
+		t.Fatalf("replica state = %+v ok=%v err=%v", st, ok, err)
+	}
+
+	// Duplicate push is a no-op, not an error.
+	resp = svc.HandleRequest(ctx, "peer-b", &Request{Op: OpPush, Session: &id, Event: &ev2})
+	if !resp.OK {
+		t.Fatalf("dup push rejected: %s", resp.Error)
+	}
+
+	// Gap (seq 4 after 2) is retryable — pull path must catch up.
+	ev4 := pushEvent(t, id, 4, "x", "gap")
+	resp = svc.HandleRequest(ctx, "peer-b", &Request{Op: OpPush, Session: &id, Event: &ev4})
+	if resp.OK || !resp.Retryable {
+		t.Fatalf("gap push = %+v, want retryable failure", resp)
+	}
+
+	// Tampered hash is a hard failure.
+	ev3 := pushEvent(t, id, 3, ev2.Hash, "third")
+	ev3.Op.Content = "tampered"
+	resp = svc.HandleRequest(ctx, "peer-b", &Request{Op: OpPush, Session: &id, Event: &ev3})
+	if resp.OK {
+		t.Fatal("tampered push accepted")
+	}
+}

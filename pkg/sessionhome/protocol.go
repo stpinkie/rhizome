@@ -23,21 +23,23 @@ const (
 	OpMigBegin  = "mig_begin"  // target accepts snapshot + prepares to become home
 	OpMigCommit = "mig_commit" // old home fans out home-change event
 	OpHome      = "home"       // query/announce current home pointer
+	OpPush      = "push"       // home → replica: deliver one SessionEvent
 )
 
 // Request is the signed control message for the session-home protocol.
 type Request struct {
-	Op        string     `json:"op"`
-	Session   *SessionID `json:"session,omitempty"`
-	Op_       *EventOp   `json:"event_op,omitempty"` // write payload (OpWrite)
-	Since     uint64     `json:"since,omitempty"`    // events since seq (OpEvents)
-	Limit     int        `json:"limit,omitempty"`
-	BlobRef   string     `json:"blob_ref,omitempty"` // snapshot blob ref (OpSnapshot)
-	Peer      string     `json:"peer,omitempty"`     // interest/migration peer
-	Epoch     uint64     `json:"epoch,omitempty"`    // migration epoch guard
-	Nonce     string     `json:"nonce,omitempty"`
-	Timestamp int64      `json:"timestamp,omitempty"`
-	Signature []byte     `json:"signature,omitempty"`
+	Op        string        `json:"op"`
+	Session   *SessionID    `json:"session,omitempty"`
+	Op_       *EventOp      `json:"event_op,omitempty"` // write payload (OpWrite)
+	Since     uint64        `json:"since,omitempty"`    // events since seq (OpEvents)
+	Limit     int           `json:"limit,omitempty"`
+	BlobRef   string        `json:"blob_ref,omitempty"` // snapshot blob ref (OpSnapshot)
+	Peer      string        `json:"peer,omitempty"`     // interest/migration peer
+	Event     *SessionEvent `json:"event,omitempty"`    // push payload (OpPush)
+	Epoch     uint64        `json:"epoch,omitempty"`    // migration epoch guard
+	Nonce     string        `json:"nonce,omitempty"`
+	Timestamp int64         `json:"timestamp,omitempty"`
+	Signature []byte        `json:"signature,omitempty"`
 }
 
 // Response answers every op. Events carries catch-up tails; Event carries
