@@ -188,6 +188,11 @@ type MeshConfig struct {
 	// Disabled by default; when enabled the daemon campaigns for all
 	// scopes and gates workspace/signing/config writes on holding them.
 	Lease MeshLeaseConfig `json:"lease,omitempty"`
+	// SessionHome configures session-home routing for agent chat sessions
+	// (docs/design/lease-resume.md §14). It is meaningful only when the mesh
+	// is enabled; Enabled defaults to true so mesh users get single-writer
+	// sessions unless they opt out.
+	SessionHome MeshSessionHomeConfig `json:"session_home,omitempty"`
 	// ScoreHalfLife is the read-time decay window for peer scores: a peer's
 	// recorded successes/failures halve in weight per idle half-life since it
 	// was last seen. Defaults to 168h (one week); 0 disables decay.
@@ -485,6 +490,24 @@ type MeshLeaseConfig struct {
 	ChainKeep     int   `json:"chain_keep,omitempty"`
 }
 
+// MeshSessionHomeConfig controls session-home replication for agent chat
+// sessions (docs/design/lease-resume.md §14). Enabled defaults true when the
+// mesh is enabled; set false to keep sessions device-local.
+type MeshSessionHomeConfig struct {
+	// Enabled turns on session-home routing/replication for agent sessions.
+	Enabled bool `json:"enabled"`
+	// MaxSnapshotBytes bounds a session snapshot bundle transferred over the
+	// blob protocol. Defaults to 32 MiB.
+	MaxSnapshotBytes int64 `json:"max_snapshot_bytes,omitempty"`
+	// EventRetention bounds per-session replicated events kept on the home
+	// for catch-up. Older ranges require a fresh snapshot. Defaults to 4096.
+	EventRetention int `json:"event_retention,omitempty"`
+	// FetchTimeout bounds remote snapshot/event catch-up reads. Defaults to
+	// 30s; write_timeout bounds home write calls and defaults to 15s.
+	FetchTimeout time.Duration `json:"fetch_timeout,omitempty"`
+	WriteTimeout time.Duration `json:"write_timeout,omitempty"`
+}
+
 // Mesh participation tiers for MeshConfig.Role.
 const (
 	MeshRoleFull   = "full"
@@ -605,6 +628,18 @@ func (m *MeshConfig) Validate() error {
 				return fmt.Errorf("mesh.acl[%d].agents[%d] is empty", i, j)
 			}
 		}
+	}
+	if m.SessionHome.MaxSnapshotBytes < 0 {
+		return fmt.Errorf("mesh.session_home.max_snapshot_bytes must be non-negative")
+	}
+	if m.SessionHome.EventRetention < 0 {
+		return fmt.Errorf("mesh.session_home.event_retention must be non-negative")
+	}
+	if m.SessionHome.FetchTimeout < 0 {
+		return fmt.Errorf("mesh.session_home.fetch_timeout must be non-negative")
+	}
+	if m.SessionHome.WriteTimeout < 0 {
+		return fmt.Errorf("mesh.session_home.write_timeout must be non-negative")
 	}
 	if err := m.Economy.Validate(); err != nil {
 		return err

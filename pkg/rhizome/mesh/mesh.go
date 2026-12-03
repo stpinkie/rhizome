@@ -38,6 +38,7 @@ import (
 	"github.com/stpinkie/rhizome/pkg/rhizome/peeradverts"
 	"github.com/stpinkie/rhizome/pkg/rhizome/stream"
 	rsync "github.com/stpinkie/rhizome/pkg/rhizome/sync"
+	"github.com/stpinkie/rhizome/pkg/sessionhome"
 	"github.com/stpinkie/rhizome/pkg/skills"
 	toolshared "github.com/stpinkie/rhizome/pkg/tools/shared"
 )
@@ -292,6 +293,11 @@ type Mesh struct {
 	// penalty while the same debt epoch stays unpaid.
 	overdueNotified   map[string]time.Time
 	overdueNotifiedMu sync.Mutex //nolint:unused // contended only under -tags economy
+
+	// sessionHome is the §14 session-home service; the protocol handler is
+	// registered on Start when mesh.session_home.enabled.
+	sessionHome   *sessionhome.Service
+	sessionHomeMu sync.RWMutex
 }
 
 // maxEconSent bounds the caller-side negotiated-terms journal.
@@ -550,6 +556,10 @@ func (m *Mesh) Start(ctx context.Context) error {
 	// The skill protocol serves shareable skills (mesh.skill_share) as blob
 	// bundles to trusted peers.
 	m.startSkill()
+
+	// The session-home protocol serves pinned session writes, event
+	// catch-up, and snapshot fetch for agent sessions (§14).
+	m.startSessionHome()
 
 	// The economy protocol serves the paired-settlement handshake
 	// (/rhizome/econ/1.0.0) — per-request gated on mesh.economy.enabled so
@@ -1200,6 +1210,11 @@ func (m *Mesh) localCapability() Capability {
 	// will honor want_usage on delegate/spawn requests. A map key (not a
 	// new struct field) so old builds re-marshal manifests unchanged.
 	c.Allows["usage_report"] = true
+	// session_home advertises support for /rhizome/session-home/1.0.0 —
+	// only while the service is actually installed and enabled.
+	if m.SessionHomeEnabled() {
+		c.Allows["session_home"] = true
+	}
 	if m.cfg.EffectiveRole() == config.MeshRoleWorker {
 		c.Role = config.MeshRoleWorker
 	}

@@ -20,7 +20,7 @@ type legacyContextManager struct {
 	summarizing sync.Map // dedup for async Compact (post-turn)
 }
 
-func (m *legacyContextManager) Assemble(_ context.Context, req *AssembleRequest) (*AssembleResponse, error) {
+func (m *legacyContextManager) Assemble(ctx context.Context, req *AssembleRequest) (*AssembleResponse, error) {
 	// Legacy: read history from session, return as-is.
 	// Budget enforcement happens in BuildMessages caller via
 	// isOverContextBudget + forceCompression.
@@ -28,8 +28,17 @@ func (m *legacyContextManager) Assemble(_ context.Context, req *AssembleRequest)
 	if agent == nil {
 		return &AssembleResponse{}, nil
 	}
-	history := agent.Sessions.GetHistory(req.SessionKey)
-	summary := agent.Sessions.GetSummary(req.SessionKey)
+	// Error-returning reads: a session-home replica that cannot prove
+	// freshness fails the assemble so the turn can retry instead of
+	// building context on stale history.
+	history, err := sessionHistory(ctx, agent.Sessions, req.SessionKey)
+	if err != nil {
+		return nil, err
+	}
+	summary, err := sessionSummary(ctx, agent.Sessions, req.SessionKey)
+	if err != nil {
+		return nil, err
+	}
 	return &AssembleResponse{
 		History: history,
 		Summary: summary,

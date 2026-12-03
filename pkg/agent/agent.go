@@ -27,6 +27,7 @@ import (
 	"github.com/stpinkie/rhizome/pkg/providers"
 	"github.com/stpinkie/rhizome/pkg/routing"
 	"github.com/stpinkie/rhizome/pkg/session"
+	"github.com/stpinkie/rhizome/pkg/sessionhome"
 	"github.com/stpinkie/rhizome/pkg/state"
 	"github.com/stpinkie/rhizome/pkg/tools"
 	"github.com/stpinkie/rhizome/pkg/utils"
@@ -95,12 +96,43 @@ type AgentLoop struct {
 	// acpInvoker backs the acp_run tool (explicit one-off invocation of an
 	// ACP-bound agent id).
 	acpInvoker tools.ACPInvoker
+
+	// sessionHome decorates each agent's SessionStore with §14 session-home
+	// routing when the mesh layer provides one. Nil disables decoration.
+	sessionHome *sessionhome.Service
 }
 
 // ExternalAgentRunner runs a remote-dispatched task against an agent whose
 // backing runtime is external to the local pipeline. It returns the agent's
 // final text output.
 type ExternalAgentRunner func(ctx context.Context, target *AgentInstance, req RemoteDispatchRequest) (string, error)
+
+// SessionHome returns the installed session-home service, or nil when the
+// mesh layer did not provide one. Used by the gateway for status endpoints
+// and by tests.
+func (al *AgentLoop) SessionHome() *sessionhome.Service {
+	if al == nil {
+		return nil
+	}
+	return al.sessionHome
+}
+
+// decorateSessionStores wraps each agent's SessionStore with the
+// session-home decorator when a service is installed. Called on initial
+// registry construction and on every config reload (which rebuilds fresh
+// stores).
+func (al *AgentLoop) decorateSessionStores(reg *AgentRegistry) {
+	if al == nil || al.sessionHome == nil || !al.sessionHome.Enabled() || reg == nil {
+		return
+	}
+	for _, agentID := range reg.ListAgentIDs() {
+		inst, ok := reg.GetAgent(agentID)
+		if !ok || inst == nil || inst.Sessions == nil {
+			continue
+		}
+		inst.Sessions = al.sessionHome.WrapStore(inst.ID, inst.Sessions)
+	}
+}
 
 // subTurnSpawner returns the injected spawner or the default local spawner.
 func (al *AgentLoop) subTurnSpawner() tools.SubTurnSpawner {
@@ -498,6 +530,10 @@ func (al *AgentLoop) ReloadProviderAndConfig(
 		return fmt.Errorf("context canceled after registry creation: %w", err)
 	}
 
+	// Fresh session stores are built per reload — re-apply the
+	// session-home decoration before the registry goes live.
+	al.decorateSessionStores(registry)
+
 	// Ensure shared tools are re-registered on the new registry
 	registerSharedTools(al, cfg, al.bus, registry, provider)
 
@@ -669,6 +705,9 @@ func (al *AgentLoop) runAgentLoop(
 		newTurnContext(opts.Dispatch.InboundContext, opts.Dispatch.RouteResult, opts.Dispatch.SessionScope),
 	)
 	ts := newTurnState(agent, opts, turnScope)
+	if ts.sessionReadErr != nil {
+		return "", ts.sessionReadErr
+	}
 	if opts.Dispatch.UsageSink != nil {
 		sink := opts.Dispatch.UsageSink
 		defer func() {
