@@ -6,6 +6,7 @@ import { Button } from "@/components/ui/button"
 
 import { DeleteDialog } from "./delete-dialog"
 import { DetailSheet } from "./detail-sheet"
+import { EvolutionPanel } from "./evolution-panel"
 import { FilterBar } from "./filter-bar"
 import { ImportDialog } from "./import-dialog"
 import { PageSkeleton } from "./page-skeleton"
@@ -97,6 +98,8 @@ export function SkillsPage() {
           ) : (
             <section className="animate-in fade-in space-y-3 duration-300 md:duration-500">
               <Stats stats={stats} />
+
+              <EvolutionPanel />
 
               <div className="flex flex-col gap-4 py-3">
                 <FilterBar
