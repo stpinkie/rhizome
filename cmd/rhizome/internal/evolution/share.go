@@ -61,7 +61,11 @@ func newShareCommand() *cobra.Command {
 
 			scan := skills.ScanSkillDir(dir)
 			if scan.Suspicious && !allowSuspicious {
-				fmt.Fprintf(w, "error: guard flagged %s as suspicious; pass --allow-suspicious to share anyway:\n", name)
+				fmt.Fprintf(
+					w,
+					"error: guard flagged %s as suspicious; pass --allow-suspicious to share anyway:\n",
+					name,
+				)
 				for _, m := range scan.Matches {
 					fmt.Fprintf(w, "  - %s\n", m)
 				}
@@ -76,11 +80,11 @@ func newShareCommand() *cobra.Command {
 
 			if asJSON {
 				out := map[string]any{
-					"skill":        name,
-					"dir":          dir,
-					"draft_id":     meta.DraftID,
+					"skill":          name,
+					"dir":            dir,
+					"draft_id":       meta.DraftID,
 					"added_to_share": added,
-					"suspicious":   scan.Suspicious,
+					"suspicious":     scan.Suspicious,
 				}
 				data, _ := json.MarshalIndent(out, "", "  ")
 				fmt.Fprintln(w, string(data))
@@ -91,7 +95,10 @@ func newShareCommand() *cobra.Command {
 			} else {
 				fmt.Fprintf(w, "Skill %q already in mesh.skill_share\n", name)
 			}
-			fmt.Fprintln(w, "Trusted peers can now `rhizome mesh skill pull` it; the bundle carries .evolution-origin.json provenance.")
+			fmt.Fprintln(
+				w,
+				"Trusted peers can now `rhizome mesh skill pull` it; the bundle carries .evolution-origin.json provenance.",
+			)
 			fmt.Fprintln(w, "A running daemon picks up the allowlist on restart.")
 		},
 	}

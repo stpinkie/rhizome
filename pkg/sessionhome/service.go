@@ -785,7 +785,9 @@ func (s *Service) notifyReplicas(ctx context.Context, id SessionID, ev *SessionE
 			continue
 		}
 		go func(to string) {
-			pctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+			// Push outlives the request ctx by design (best-effort
+			// delivery); WithoutCancel keeps values, drops cancellation.
+			pctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
 			defer cancel()
 			evCopy := *ev
 			_, _ = r.Call(pctx, to, &Request{

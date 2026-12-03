@@ -472,11 +472,11 @@ func (m *Mesh) PullSkill(ctx context.Context, pid peer.ID, name string, allowSus
 		"suspicious": scan.Suspicious,
 	})
 	return PullSkillResult{
-		Name:              name,
-		Dir:               dest,
-		Suspicious:        scan.Suspicious,
-		Matches:           scan.Matches,
-		Ref:               resp.Ref,
-		EvolutionDraftID:  evolutionDraftID,
+		Name:             name,
+		Dir:              dest,
+		Suspicious:       scan.Suspicious,
+		Matches:          scan.Matches,
+		Ref:              resp.Ref,
+		EvolutionDraftID: evolutionDraftID,
 	}, nil
 }

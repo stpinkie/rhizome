@@ -207,8 +207,8 @@ func TestMeshHopInferenceServing(t *testing.T) {
 
 	// Wait for nodeB's manifest (periodic advert) so want_usage is sent.
 	require.Eventually(t, func() bool {
-		cap, ok := meshA.PeerCapabilities(nodeB.ID())
-		return ok && cap.Allows["usage_report"]
+		peerCap, ok := meshA.PeerCapabilities(nodeB.ID())
+		return ok && peerCap.Allows["usage_report"]
 	}, 10*time.Second, 100*time.Millisecond, "usage_report capability not discovered")
 
 	var usage toolshared.RemoteUsage

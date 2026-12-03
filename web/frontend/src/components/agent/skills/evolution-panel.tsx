@@ -1,21 +1,21 @@
-import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query"
 import {
   IconCheck,
   IconPlayerPlay,
   IconRefresh,
   IconX,
 } from "@tabler/icons-react"
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query"
 import { useState } from "react"
 import { toast } from "sonner"
 
 import {
+  type EvolutionDraft,
   acceptEvolutionDraft,
   getEvolutionActivity,
   getEvolutionDrafts,
   getEvolutionStatus,
   rejectEvolutionDraft,
   runEvolution,
-  type EvolutionDraft,
 } from "@/api/evolution"
 import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
@@ -54,7 +54,8 @@ function DraftRow({
   onReject: (id: string) => void
   busy: boolean
 }) {
-  const reviewable = draft.status === "candidate" || draft.status === "quarantined"
+  const reviewable =
+    draft.status === "candidate" || draft.status === "quarantined"
   return (
     <div className="flex items-start justify-between gap-3 py-2">
       <div className="min-w-0 space-y-1">
@@ -62,7 +63,9 @@ function DraftRow({
           <span className="truncate text-sm font-medium">
             {draft.target_skill_name || draft.id}
           </span>
-          <Badge variant={draftBadgeVariant(draft.status)}>{draft.status}</Badge>
+          <Badge variant={draftBadgeVariant(draft.status)}>
+            {draft.status}
+          </Badge>
           {draft.change_kind ? (
             <Badge variant="outline">{draft.change_kind}</Badge>
           ) : null}
@@ -175,7 +178,9 @@ export function EvolutionPanel() {
     (d) => d.status === "candidate" || d.status === "quarantined",
   )
   const busy =
-    runMutation.isPending || acceptMutation.isPending || rejectMutation.isPending
+    runMutation.isPending ||
+    acceptMutation.isPending ||
+    rejectMutation.isPending
 
   // Hide entirely when evolution is disabled and no drafts exist.
   if (status && !status.enabled && drafts.length === 0) {
@@ -243,7 +248,7 @@ export function EvolutionPanel() {
 
         {showActivity ? (
           <div className="space-y-2">
-            <p className="text-muted-foreground text-xs font-medium uppercase tracking-wide">
+            <p className="text-muted-foreground text-xs font-medium tracking-wide uppercase">
               Audit tail
             </p>
             <ScrollArea className="h-48 rounded-md border">

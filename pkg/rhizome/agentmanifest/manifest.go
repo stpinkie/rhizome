@@ -73,11 +73,11 @@ func EvolvedSkillSummaryFor(names []string) *EvolvedSkillSummary {
 
 // Input carries the unsigned fields a node stamps into a manifest.
 type Input struct {
-	AgentID      string
-	Name         string
-	Persona      string
-	Models       []string
-	Skills       []string
+	AgentID       string
+	Name          string
+	Persona       string
+	Models        []string
+	Skills        []string
 	EvolvedSkills *EvolvedSkillSummary
 }
 

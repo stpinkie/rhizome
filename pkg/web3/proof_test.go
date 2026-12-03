@@ -17,11 +17,14 @@ func testRLPString(b []byte) []byte {
 		return b
 	}
 	if len(b) <= 55 {
-		out := []byte{0x80 + byte(len(b))}
+		out := make([]byte, 0, 1+len(b))
+		out = append(out, 0x80+byte(len(b)))
 		return append(out, b...)
 	}
 	lb := []byte{byte(len(b) >> 8), byte(len(b))}
-	out := append([]byte{0xb7 + byte(len(lb))}, lb...)
+	out := make([]byte, 0, 1+len(lb)+len(b))
+	out = append(out, 0xb7+byte(len(lb)))
+	out = append(out, lb...)
 	return append(out, b...)
 }
 
@@ -29,11 +32,14 @@ func testRLPString(b []byte) []byte {
 func testRLPList(items ...[]byte) []byte {
 	payload := bytes.Join(items, nil)
 	if len(payload) <= 55 {
-		out := []byte{0xc0 + byte(len(payload))}
+		out := make([]byte, 0, 1+len(payload))
+		out = append(out, 0xc0+byte(len(payload)))
 		return append(out, payload...)
 	}
 	lb := []byte{byte(len(payload) >> 8), byte(len(payload))}
-	out := append([]byte{0xf7 + byte(len(lb))}, lb...)
+	out := make([]byte, 0, 1+len(lb)+len(payload))
+	out = append(out, 0xf7+byte(len(lb)))
+	out = append(out, lb...)
 	return append(out, payload...)
 }
 

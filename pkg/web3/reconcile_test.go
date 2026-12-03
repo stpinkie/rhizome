@@ -87,10 +87,6 @@ func TestReconcile_ResubmitsIdenticalTx(t *testing.T) {
 			return nil, nil // still pending
 		case "eth_sendRawTransaction":
 			sends++
-			var hexTx string
-			if err := json.Unmarshal(params, &[]any{&hexTx}); err != nil {
-				// params is an array — decode properly below
-			}
 			var arr []string
 			if err := json.Unmarshal(params, &arr); err != nil {
 				t.Fatalf("decode params: %v", err)

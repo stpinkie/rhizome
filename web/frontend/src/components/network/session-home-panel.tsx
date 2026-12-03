@@ -49,12 +49,18 @@ export function SessionHomePanel({ peers }: SessionHomePanelProps) {
     retry: 1,
   })
 
-  const refresh = () =>
-    void queryClient.invalidateQueries({ queryKey })
+  const refresh = () => void queryClient.invalidateQueries({ queryKey })
 
   const migrate = useMutation({
-    mutationFn: ({ agent, key, target }: { agent: string; key: string; target: string }) =>
-      migrateSessionHome(agent, key, target),
+    mutationFn: ({
+      agent,
+      key,
+      target,
+    }: {
+      agent: string
+      key: string
+      target: string
+    }) => migrateSessionHome(agent, key, target),
     onSettled: refresh,
   })
 
@@ -79,7 +85,10 @@ export function SessionHomePanel({ peers }: SessionHomePanelProps) {
           </CardTitle>
           <CardDescription>
             {data?.enabled === false
-              ? t("pages.network.session_home_disabled", "Session-home routing is disabled.")
+              ? t(
+                  "pages.network.session_home_disabled",
+                  "Session-home routing is disabled.",
+                )
               : t(
                   "pages.network.session_home_desc",
                   "Replicated session state — home peer, epoch, and replica freshness.",
@@ -87,8 +96,15 @@ export function SessionHomePanel({ peers }: SessionHomePanelProps) {
             {data?.local_peer ? ` · ${shortPeer(data.local_peer)}` : ""}
           </CardDescription>
         </div>
-        <Button variant="outline" size="sm" onClick={refresh} disabled={query.isFetching}>
-          <IconRefresh className={`size-4 ${query.isFetching ? "animate-spin" : ""}`} />
+        <Button
+          variant="outline"
+          size="sm"
+          onClick={refresh}
+          disabled={query.isFetching}
+        >
+          <IconRefresh
+            className={`size-4 ${query.isFetching ? "animate-spin" : ""}`}
+          />
         </Button>
       </CardHeader>
       <CardContent>
@@ -99,22 +115,38 @@ export function SessionHomePanel({ peers }: SessionHomePanelProps) {
           </div>
         ) : query.isError ? (
           <div className="text-muted-foreground py-6 text-center text-sm">
-            {t("pages.network.session_home_unavailable", "Session-home status unavailable (daemon required).")}
+            {t(
+              "pages.network.session_home_unavailable",
+              "Session-home status unavailable (daemon required).",
+            )}
           </div>
         ) : sessions.length === 0 ? (
           <div className="text-muted-foreground py-6 text-center text-sm">
-            {t("pages.network.session_home_empty", "No replicated sessions yet.")}
+            {t(
+              "pages.network.session_home_empty",
+              "No replicated sessions yet.",
+            )}
           </div>
         ) : (
           <div className="overflow-x-auto">
             <table className="w-full text-sm">
               <thead>
                 <tr className="text-muted-foreground border-b text-left">
-                  <th className="py-2 pr-4 font-medium">{t("pages.network.session", "Session")}</th>
-                  <th className="py-2 pr-4 font-medium">{t("pages.network.home", "Home")}</th>
-                  <th className="py-2 pr-4 font-medium">{t("pages.network.epoch_seq", "Epoch/Seq")}</th>
-                  <th className="py-2 pr-4 font-medium">{t("pages.network.replicas", "Replicas")}</th>
-                  <th className="py-2 pr-4 font-medium">{t("pages.network.health", "Health")}</th>
+                  <th className="py-2 pr-4 font-medium">
+                    {t("pages.network.session", "Session")}
+                  </th>
+                  <th className="py-2 pr-4 font-medium">
+                    {t("pages.network.home", "Home")}
+                  </th>
+                  <th className="py-2 pr-4 font-medium">
+                    {t("pages.network.epoch_seq", "Epoch/Seq")}
+                  </th>
+                  <th className="py-2 pr-4 font-medium">
+                    {t("pages.network.replicas", "Replicas")}
+                  </th>
+                  <th className="py-2 pr-4 font-medium">
+                    {t("pages.network.health", "Health")}
+                  </th>
                   <th className="py-2 font-medium" />
                 </tr>
               </thead>
@@ -125,7 +157,9 @@ export function SessionHomePanel({ peers }: SessionHomePanelProps) {
                   return (
                     <tr key={rowKey} className="border-b last:border-0">
                       <td className="py-2 pr-4">
-                        <div className="font-medium">{s.session.agent_id || "—"}</div>
+                        <div className="font-medium">
+                          {s.session.agent_id || "—"}
+                        </div>
                         <div className="text-muted-foreground font-mono text-xs">
                           {s.session.session_key.length > 16
                             ? `${s.session.session_key.slice(0, 12)}…`
@@ -134,7 +168,9 @@ export function SessionHomePanel({ peers }: SessionHomePanelProps) {
                       </td>
                       <td className="py-2 pr-4">
                         <div className="flex items-center gap-2">
-                          <span className="font-mono text-xs">{shortPeer(s.home_peer)}</span>
+                          <span className="font-mono text-xs">
+                            {shortPeer(s.home_peer)}
+                          </span>
                           {s.is_home && (
                             <Badge variant="default" className="text-xs">
                               {t("pages.network.home_here", "here")}
@@ -146,11 +182,17 @@ export function SessionHomePanel({ peers }: SessionHomePanelProps) {
                         {s.epoch}/{s.seq}
                       </td>
                       <td className="py-2 pr-4 text-xs">
-                        {s.replicas?.length ? s.replicas.map(shortPeer).join(", ") : "—"}
+                        {s.replicas?.length
+                          ? s.replicas.map(shortPeer).join(", ")
+                          : "—"}
                       </td>
                       <td className="py-2 pr-4">
                         {s.health ? (
-                          <Badge variant="destructive" className="text-xs" title={s.health}>
+                          <Badge
+                            variant="destructive"
+                            className="text-xs"
+                            title={s.health}
+                          >
                             {t("pages.network.unhealthy", "unhealthy")}
                           </Badge>
                         ) : (
@@ -166,11 +208,19 @@ export function SessionHomePanel({ peers }: SessionHomePanelProps) {
                               <Select
                                 value={target}
                                 onValueChange={(v) =>
-                                  setTargets((prev) => ({ ...prev, [rowKey]: v }))
+                                  setTargets((prev) => ({
+                                    ...prev,
+                                    [rowKey]: v,
+                                  }))
                                 }
                               >
                                 <SelectTrigger className="h-7 w-32 text-xs">
-                                  <SelectValue placeholder={t("pages.network.migrate_to", "migrate to…")} />
+                                  <SelectValue
+                                    placeholder={t(
+                                      "pages.network.migrate_to",
+                                      "migrate to…",
+                                    )}
+                                  />
                                 </SelectTrigger>
                                 <SelectContent>
                                   {peerChoices.map((p) => (

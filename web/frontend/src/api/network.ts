@@ -701,7 +701,12 @@ export async function getSessionHomeEvents(
   agent: string,
   key: string,
   since = 0,
-): Promise<{ events: SessionHomeEvent[]; seq: number; epoch: number; bundle_ref?: string }> {
+): Promise<{
+  events: SessionHomeEvent[]
+  seq: number
+  epoch: number
+  bundle_ref?: string
+}> {
   const params = new URLSearchParams({ agent, key, since: String(since) })
   return request(`/api/network/session-home/events?${params.toString()}`)
 }
