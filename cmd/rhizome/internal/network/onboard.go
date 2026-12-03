@@ -57,7 +57,7 @@ func NewOnboardCommand() *cobra.Command {
 	return cmd
 }
 
-const identityPassphraseEnv = "RHIZOME_IDENTITY_PASSPHRASE"
+const identityPassphraseEnv = identity.PassphraseEnv
 
 type runOnboardConfig struct {
 	mnemonic       string
@@ -267,6 +267,32 @@ func runOnboard(cfg runOnboardConfig) {
 		os.Exit(1)
 	}
 
+	// Seed vault (docs/design/lease-resume.md §9): persist the BIP39 seed
+	// under the same encryption posture so wallet keys and future derived
+	// secrets can be reproduced on this device. The mnemonic itself is
+	// never stored.
+	seed, err := identity.SeedFromMnemonic(mnemonic)
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "Error deriving seed: %v\n", err)
+		os.Exit(1)
+	}
+	var seedProvider identity.KeyProvider
+	var seedSource string
+	switch encryption {
+	case "keyring":
+		seedProvider = &identity.KeyringProvider{}
+		seedSource = "keyring"
+	case "passphrase":
+		seedProvider = &identity.ScryptProvider{Passphrase: passphrase}
+		seedSource = "scrypt"
+	default:
+		seedSource = "none"
+	}
+	if err := identity.SaveSeed(identityDir, seed, derived.PeerID, seedSource, seedProvider); err != nil {
+		fmt.Fprintf(os.Stderr, "Error saving seed vault: %v\n", err)
+		os.Exit(1)
+	}
+
 	fmt.Printf("\n%s Node identity created\n", internal.Logo)
 	fmt.Printf("  Name:      %s\n", name)
 	fmt.Printf("  Index:     %d\n", nodeIndex)
@@ -274,7 +300,8 @@ func runOnboard(cfg runOnboardConfig) {
 	fmt.Printf("  Encrypted: %s\n", encryption)
 	fmt.Printf("  Saved to:  %s\n", identityDir)
 	if cfg.generate {
-		fmt.Println("\nBack up your BIP39 mnemonic. The node key alone cannot recover other nodes.")
+		fmt.Println("\nBack up your BIP39 mnemonic. This device's seed vault re-derives")
+		fmt.Println("node and wallet keys locally; other devices need the mnemonic itself.")
 	}
 }
 

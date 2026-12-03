@@ -24,6 +24,8 @@ import (
 	"github.com/stpinkie/rhizome/pkg/logger"
 	providercommon "github.com/stpinkie/rhizome/pkg/providers/common"
 	"github.com/stpinkie/rhizome/pkg/redact"
+	"github.com/stpinkie/rhizome/pkg/rhizome/lease"
+	"github.com/stpinkie/rhizome/pkg/rhizome/leasegate"
 )
 
 // rrCounter is a global counter for round-robin load balancing across models.
@@ -180,6 +182,17 @@ type MeshConfig struct {
 	// ~/.rhizome/mesh-activity.jsonl (size-rotated like the audit trail) so
 	// `mesh activity --since` reads back across restarts. Defaults to true.
 	ActivityLog bool `json:"activity_log"`
+
+	// Lease configures A2 boot authority (docs/design/lease-resume.md):
+	// per-scope leases, fencing epochs, and the signed hash-chained log.
+	// Disabled by default; when enabled the daemon campaigns for all
+	// scopes and gates workspace/signing/config writes on holding them.
+	Lease MeshLeaseConfig `json:"lease,omitempty"`
+	// SessionHome configures session-home routing for agent chat sessions
+	// (docs/design/lease-resume.md §14). It is meaningful only when the mesh
+	// is enabled; Enabled defaults to true so mesh users get single-writer
+	// sessions unless they opt out.
+	SessionHome MeshSessionHomeConfig `json:"session_home,omitempty"`
 	// ScoreHalfLife is the read-time decay window for peer scores: a peer's
 	// recorded successes/failures halve in weight per idle half-life since it
 	// was last seen. Defaults to 168h (one week); 0 disables decay.
@@ -463,6 +476,38 @@ func (m *MeshConfig) UnmarshalJSON(data []byte) error {
 	return nil
 }
 
+// MeshLeaseConfig controls A2 lease/fencing behavior (mesh.lease.*).
+type MeshLeaseConfig struct {
+	// Enabled turns on lease authority: the daemon replicates lease
+	// records, campaigns for unheld scopes, and installs write gates.
+	Enabled bool `json:"enabled,omitempty"`
+	// TTL is lease validity; Heartbeat the renew cadence. Defaults 10s/3s.
+	TTL       time.Duration `json:"ttl,omitempty"`
+	Heartbeat time.Duration `json:"heartbeat,omitempty"`
+	// ChainMaxBytes/ChainKeep bound per-scope hash-chain segment size and
+	// retained generations. Defaults 10 MiB / 3.
+	ChainMaxBytes int64 `json:"chain_max_bytes,omitempty"`
+	ChainKeep     int   `json:"chain_keep,omitempty"`
+}
+
+// MeshSessionHomeConfig controls session-home replication for agent chat
+// sessions (docs/design/lease-resume.md §14). Enabled defaults true when the
+// mesh is enabled; set false to keep sessions device-local.
+type MeshSessionHomeConfig struct {
+	// Enabled turns on session-home routing/replication for agent sessions.
+	Enabled bool `json:"enabled"`
+	// MaxSnapshotBytes bounds a session snapshot bundle transferred over the
+	// blob protocol. Defaults to 32 MiB.
+	MaxSnapshotBytes int64 `json:"max_snapshot_bytes,omitempty"`
+	// EventRetention bounds per-session replicated events kept on the home
+	// for catch-up. Older ranges require a fresh snapshot. Defaults to 4096.
+	EventRetention int `json:"event_retention,omitempty"`
+	// FetchTimeout bounds remote snapshot/event catch-up reads. Defaults to
+	// 30s; write_timeout bounds home write calls and defaults to 15s.
+	FetchTimeout time.Duration `json:"fetch_timeout,omitempty"`
+	WriteTimeout time.Duration `json:"write_timeout,omitempty"`
+}
+
 // Mesh participation tiers for MeshConfig.Role.
 const (
 	MeshRoleFull   = "full"
@@ -583,6 +628,18 @@ func (m *MeshConfig) Validate() error {
 				return fmt.Errorf("mesh.acl[%d].agents[%d] is empty", i, j)
 			}
 		}
+	}
+	if m.SessionHome.MaxSnapshotBytes < 0 {
+		return fmt.Errorf("mesh.session_home.max_snapshot_bytes must be non-negative")
+	}
+	if m.SessionHome.EventRetention < 0 {
+		return fmt.Errorf("mesh.session_home.event_retention must be non-negative")
+	}
+	if m.SessionHome.FetchTimeout < 0 {
+		return fmt.Errorf("mesh.session_home.fetch_timeout must be non-negative")
+	}
+	if m.SessionHome.WriteTimeout < 0 {
+		return fmt.Errorf("mesh.session_home.write_timeout must be non-negative")
 	}
 	if err := m.Economy.Validate(); err != nil {
 		return err
@@ -3093,15 +3150,24 @@ func SaveConfig(path string, cfg *Config) error {
 	}()
 	cfg.ModelList = collapsedModels
 
+	data, err := json.MarshalIndent(cfg, "", "  ")
+	if err != nil {
+		return err
+	}
+	// A2 fencing gate (docs/design/lease-resume.md): config writes are a
+	// fenced scope. No-op unless the daemon installed a lease gate.
+	if _, err := leasegate.Check(
+		lease.ScopeConfig, "config_save",
+		append([]byte(path+"\x00"), data...),
+	); err != nil {
+		return err
+	}
+
 	if err := saveSecurityConfig(securityPath(path), cfg); err != nil {
 		logger.ErrorCF("config", "cannot save .security.yml", map[string]any{"error": err})
 		return err
 	}
 
-	data, err := json.MarshalIndent(cfg, "", "  ")
-	if err != nil {
-		return err
-	}
 	return fileutil.WriteFileAtomic(path, data, 0o600)
 }
 

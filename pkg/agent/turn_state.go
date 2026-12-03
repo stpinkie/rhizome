@@ -4,6 +4,7 @@ package agent
 
 import (
 	"context"
+	"fmt"
 	"reflect"
 	"strings"
 	"sync"
@@ -268,6 +269,11 @@ type turnState struct {
 
 	// Back-reference to the owning AgentLoop (set for SubTurns only, used for hard abort cascade)
 	al *AgentLoop
+
+	// sessionReadErr records a turn-critical session read failure (e.g. a
+	// stale session-home replica with an unreachable home). The turn is
+	// aborted before inference when set.
+	sessionReadErr error
 }
 
 // =============================================================================
@@ -297,10 +303,20 @@ func newTurnState(agent *AgentInstance, opts processOptions, scope turnEventScop
 	// Bind session store and capture initial history length for rollback logic
 	if agent != nil && agent.Sessions != nil {
 		ts.session = agent.Sessions
-		history := agent.Sessions.GetHistory(opts.Dispatch.SessionKey)
-		ts.initialHistoryLength = len(history)
-		ts.restorePointHistory = append([]providers.Message(nil), history...)
-		ts.restorePointSummary = agent.Sessions.GetSummary(opts.Dispatch.SessionKey)
+		// Turn-critical read: a session-home replica that cannot prove
+		// freshness fails the turn with a retryable error instead of
+		// silently continuing on stale or empty history.
+		history, histErr := sessionHistory(context.Background(), agent.Sessions, opts.Dispatch.SessionKey)
+		summary, sumErr := sessionSummary(context.Background(), agent.Sessions, opts.Dispatch.SessionKey)
+		if histErr != nil {
+			ts.sessionReadErr = histErr
+		} else if sumErr != nil {
+			ts.sessionReadErr = sumErr
+		} else {
+			ts.initialHistoryLength = len(history)
+			ts.restorePointHistory = append([]providers.Message(nil), history...)
+			ts.restorePointSummary = summary
+		}
 	}
 
 	return ts
@@ -683,8 +699,18 @@ func (ts *turnState) persistedMessagesSnapshot() []providers.Message {
 }
 
 func (ts *turnState) refreshRestorePointFromSession(agent *AgentInstance) {
-	history := agent.Sessions.GetHistory(ts.sessionKey)
-	summary := agent.Sessions.GetSummary(ts.sessionKey)
+	ctx := context.Background()
+	history, histErr := sessionHistory(ctx, agent.Sessions, ts.sessionKey)
+	summary, sumErr := sessionSummary(ctx, agent.Sessions, ts.sessionKey)
+	if histErr != nil || sumErr != nil {
+		// Keep the previous restore point rather than clobbering it with
+		// empty state on a transient session-home failure.
+		logger.WarnCF("agent", "Session restore-point refresh failed", map[string]any{
+			"session_key": ts.sessionKey,
+			"error":       fmt.Sprint(histErr, sumErr),
+		})
+		return
+	}
 
 	persisted := ts.persistedMessagesSnapshot()
 

@@ -355,3 +355,46 @@ func TestPending_ExecuteApprovedUnlandedSendFails(t *testing.T) {
 		t.Fatalf("status = %s, want failed", done.Status)
 	}
 }
+
+func TestPending_ExecuteForwardedSignIdempotent(t *testing.T) {
+	useScryptWallet(t)
+	dir := t.TempDir()
+	wallets := OpenWalletStore(dir)
+	if _, err := wallets.Import(testKeyOne, ""); err != nil {
+		t.Fatal(err)
+	}
+	holder := OpenPendingStore(dir)
+
+	// The forwarded entry as the sender's gate serialized it — approved,
+	// never present in the holder's queue.
+	fwd := &PendingEntry{
+		ID: "fwd01", Kind: KindSign, From: testKeyOneAddr,
+		Message: "0x48656c6c6f", Summary: "sign 'Hello'",
+		Status: StatusApproved,
+	}
+	provider := NewStaticProvider("http://127.0.0.1:1", "")
+
+	done, err := holder.ExecuteForwarded(context.Background(), fwd, wallets, provider, nil, "lease-forward:peerB")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if done.Status != StatusDone || len(done.Result) != 132 {
+		t.Fatalf("forwarded sign result: %+v", done)
+	}
+	if done.ResolvedBy != "lease-forward:peerB" {
+		t.Fatalf("resolved_by = %q", done.ResolvedBy)
+	}
+
+	// Replay — must return the recorded outcome, not re-execute.
+	again, err := holder.ExecuteForwarded(context.Background(), fwd, wallets, provider, nil, "lease-forward:peerB")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if again.Result != done.Result || again.Status != StatusDone {
+		t.Fatalf("replay diverged: %+v vs %+v", again, done)
+	}
+	entries, _ := holder.List()
+	if len(entries) != 1 {
+		t.Fatalf("mirrored entries = %d, want 1", len(entries))
+	}
+}

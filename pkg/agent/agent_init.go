@@ -103,6 +103,10 @@ func NewAgentLoop(
 	configureHookManagerFromConfig(al.hooks, cfg)
 	al.contextManager = al.resolveContextManager()
 
+	// Wrap every agent's session store with session-home routing (§14)
+	// before any turn can touch it.
+	al.decorateSessionStores(registry)
+
 	// Register shared tools to all agents (now that al is created)
 	registerSharedTools(al, cfg, msgBus, registry, provider)
 

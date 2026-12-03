@@ -20,6 +20,8 @@ import (
 	"time"
 
 	"github.com/stpinkie/rhizome/pkg/fileutil"
+	"github.com/stpinkie/rhizome/pkg/rhizome/lease"
+	"github.com/stpinkie/rhizome/pkg/rhizome/leasegate"
 )
 
 // The pending-approval queue is the signing gate: gated tools enqueue a
@@ -295,9 +297,59 @@ func (s *PendingStore) ExecuteApproved(ctx context.Context, id string,
 		done, _ := s.Complete(id, "", "", err)
 		return done, err
 	}
+	// A2 fencing gate (docs/design/lease-resume.md §8): signing is a fenced
+	// scope. The payload is the full entry — a non-holder forwards it to
+	// the lease-holder, which mirrors it into its own queue, executes, and
+	// returns the outcome. Gate errors are authority problems (no holder,
+	// self-fenced), not execution failures — the entry stays approved so
+	// the caller can retry after failover rather than burning the approval.
+	entryJSON, err := json.Marshal(e)
+	if err != nil {
+		return fail(fmt.Errorf("encode entry for gate: %w", err))
+	}
+	res, err := leasegate.Check(lease.ScopeSigning, "execute", entryJSON)
+	if err != nil {
+		return e, err
+	}
+	if res != nil {
+		// Forwarded execution: the holder signed/broadcast and returned
+		// the outcome — complete the local record with it.
+		var out SigningForwardResult
+		if uerr := json.Unmarshal(res, &out); uerr != nil {
+			return fail(fmt.Errorf("decode forwarded result: %w", uerr))
+		}
+		if out.Error != "" {
+			return fail(errors.New(out.Error))
+		}
+		if ledger != nil && out.TxHash != "" {
+			_ = ledger.Record(SpendEntry{
+				Kind:     string(e.Kind),
+				From:     e.From,
+				To:       e.To,
+				ValueWei: e.ValueWei,
+				TxHash:   out.TxHash,
+			})
+		}
+		return s.Complete(id, out.TxHash, out.Result, nil)
+	}
+	txHash, result, execErr := s.executeEntry(ctx, e, wallets, provider, ledger)
+	if execErr != nil {
+		return fail(execErr)
+	}
+	return s.Complete(id, txHash, result, nil)
+}
+
+// executeEntry is the post-gate execution core shared by the local path
+// (ExecuteApproved) and the lease-forward executor (ExecuteForwarded):
+// load the key, sign, broadcast (send/approve/contract) or sign the
+// message (sign). Returns (txHash, result, err) — the caller owns store
+// completion and ledger semantics.
+func (s *PendingStore) executeEntry(ctx context.Context, e *PendingEntry,
+	wallets *WalletStore, provider *Provider, ledger *SpendLedger,
+) (string, string, error) {
 	priv, err := wallets.PrivateKey(e.From)
 	if err != nil {
-		return fail(err)
+		return "", "", err
 	}
 	defer priv.Zero()
 
@@ -305,36 +357,36 @@ func (s *PendingStore) ExecuteApproved(ctx context.Context, id string,
 	case KindSign:
 		msg, err := ParseHexBytes(e.Message)
 		if err != nil {
-			return fail(fmt.Errorf("decode message: %w", err))
+			return "", "", fmt.Errorf("decode message: %w", err)
 		}
 		sig, err := SignMessage(priv, msg)
 		if err != nil {
-			return fail(err)
+			return "", "", err
 		}
-		return s.Complete(id, "", "0x"+hex.EncodeToString(sig), nil)
+		return "", "0x" + hex.EncodeToString(sig), nil
 
 	default: // send | approve | contract — all tx broadcasts
 		req, err := e.txRequest()
 		if err != nil {
-			return fail(err)
+			return "", "", err
 		}
 		// Verify the endpoint's live chain matches what was approved —
 		// refuse rather than sign on the wrong network.
 		liveChain, err := ChainID(ctx, provider)
 		if err != nil {
-			return fail(fmt.Errorf("chain id: %w", err))
+			return "", "", fmt.Errorf("chain id: %w", err)
 		}
 		if e.ChainID != 0 && liveChain != e.ChainID {
-			return fail(fmt.Errorf("endpoint is on chain %d, request was approved for %d",
-				liveChain, e.ChainID))
+			return "", "", fmt.Errorf("endpoint is on chain %d, request was approved for %d",
+				liveChain, e.ChainID)
 		}
 		req.ChainID = liveChain
 		if err := FillTxDefaults(ctx, provider, e.From, req); err != nil {
-			return fail(fmt.Errorf("fill tx: %w", err))
+			return "", "", fmt.Errorf("fill tx: %w", err)
 		}
 		raw, signedHash, err := SignTx(req, priv)
 		if err != nil {
-			return fail(err)
+			return "", "", err
 		}
 		txHash, err := SendRawTransaction(ctx, provider, raw)
 		if err != nil {
@@ -345,7 +397,7 @@ func (s *PendingStore) ExecuteApproved(ctx context.Context, id string,
 			if found, lookErr := txOnChain(ctx, provider, signedHash); lookErr == nil && found {
 				txHash = signedHash
 			} else {
-				return fail(fmt.Errorf("broadcast: %w", err))
+				return "", "", fmt.Errorf("broadcast: %w", err)
 			}
 		}
 		if ledger != nil {
@@ -357,8 +409,60 @@ func (s *PendingStore) ExecuteApproved(ctx context.Context, id string,
 				TxHash:   txHash,
 			})
 		}
-		return s.Complete(id, txHash, "", nil)
+		return txHash, "", nil
 	}
+}
+
+// SigningForwardResult is the outcome payload a signing ForwardExecutor
+// returns to the requesting node over ForwardWrite.
+type SigningForwardResult struct {
+	TxHash string `json:"tx_hash,omitempty"`
+	Result string `json:"result,omitempty"` // sign kind: 0x signature
+	Error  string `json:"error,omitempty"`
+}
+
+// ExecuteForwarded runs a lease-forwarded approved entry on this node —
+// the holder side of signing replication (docs/design/lease-resume.md §8).
+// The entry is first mirrored into the local queue under resolvedBy
+// provenance, which gives durable idempotency: a replayed forward hits
+// ErrPendingIDExists and returns the recorded outcome instead of
+// executing twice — the double-broadcast guard on the money path.
+//
+// Returns the completed entry; a nil error with entry.Error set means
+// execution itself failed (already recorded). Entry states:
+//   - fresh mirror → Submit + Resolve(approve) + execute + Complete
+//   - replay, terminal → recorded outcome, no re-execution
+//   - replay, still approved → prior attempt died mid-execution; resume
+func (s *PendingStore) ExecuteForwarded(ctx context.Context, e *PendingEntry,
+	wallets *WalletStore, provider *Provider, ledger *SpendLedger, resolvedBy string,
+) (*PendingEntry, error) {
+	mirror := *e
+	mirror.Status = StatusPending
+	submitted, err := s.Submit(&mirror)
+	switch {
+	case err == nil:
+		if _, err := s.Resolve(e.ID, true, resolvedBy); err != nil {
+			return nil, fmt.Errorf("approve forwarded entry: %w", err)
+		}
+	case errors.Is(err, ErrPendingIDExists):
+		submitted, err = s.Get(e.ID)
+		if err != nil {
+			return nil, err
+		}
+		if submitted.Status != StatusApproved {
+			return submitted, nil // terminal — recorded outcome
+		}
+		// StatusApproved: resume an interrupted execution below.
+	default:
+		return nil, fmt.Errorf("mirror forwarded entry: %w", err)
+	}
+
+	txHash, result, execErr := s.executeEntry(ctx, submitted, wallets, provider, ledger)
+	done, err := s.Complete(e.ID, txHash, result, execErr)
+	if err != nil {
+		return nil, err
+	}
+	return done, execErr
 }
 
 // txOnChain reports whether a transaction hash is already visible at the

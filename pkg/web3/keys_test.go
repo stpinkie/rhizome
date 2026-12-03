@@ -26,6 +26,7 @@ func useScryptWallet(t *testing.T) {
 const (
 	testKeyOne     = "0x0000000000000000000000000000000000000000000000000000000000000001"
 	testKeyOneAddr = "0x7E5F4552091A69125d5DfCb7b8C2659029395Bdf"
+	testKeyTwo     = "0x0000000000000000000000000000000000000000000000000000000000000002"
 )
 
 func TestWallet_ImportDerivesKnownAddress(t *testing.T) {
@@ -136,7 +137,7 @@ func TestWallet_DefaultRenameRemove(t *testing.T) {
 	useScryptWallet(t)
 	s := OpenWalletStore(t.TempDir())
 	e1, _ := s.Import(testKeyOne, "one")
-	e2, err := s.Generate("two")
+	e2, err := s.Import(testKeyTwo, "two")
 	if err != nil {
 		t.Fatal(err)
 	}

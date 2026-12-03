@@ -2,6 +2,7 @@ package agent
 
 import (
 	runtimeevents "github.com/stpinkie/rhizome/pkg/events"
+	"github.com/stpinkie/rhizome/pkg/sessionhome"
 	"github.com/stpinkie/rhizome/pkg/tools"
 )
 
@@ -27,5 +28,15 @@ func WithRuntimeEvents(bus runtimeevents.Bus) AgentLoopOption {
 func WithSubTurnSpawner(spawner tools.SubTurnSpawner) AgentLoopOption {
 	return func(al *AgentLoop) {
 		al.spawner = spawner
+	}
+}
+
+// WithSessionHome installs the session-home service that decorates every
+// agent's SessionStore (docs/design/lease-resume.md §14). Writes route to
+// the pinned home peer; reads serve fresh local replicas. Passing nil or a
+// disabled service leaves stores undecorated.
+func WithSessionHome(svc *sessionhome.Service) AgentLoopOption {
+	return func(al *AgentLoop) {
+		al.sessionHome = svc
 	}
 }

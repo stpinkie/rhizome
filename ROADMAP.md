@@ -8,11 +8,26 @@
 > `archive/pre-alignment` branch, bucket C is inherited harness utility.
 > Sprint-level open items live in [.todo.md](.todo.md).
 
-## The one milestone: two-node lease/resume demo
+## The milestone: two-node lease/resume demo — **PROVEN**
 
-**Boot authority (ALIGNMENT.md A2) is the research question the project
-turns on — everything else is built or parked.** This milestone proves it
-end to end on real hardware: two nodes, one lease, a kill, a takeover.
+**Boot authority (ALIGNMENT.md A2) was the research question the
+project turned on.** It is now demonstrated end to end on real
+hardware: `scripts/demo-lease.sh` runs two daemons, kills the
+lease-holder with SIGKILL, and asserts takeover within N=20s
+(observed ~9s), epoch advancement, stale-epoch fencing after restart,
+and contiguous hash-chains — all checks passing. Design:
+[docs/design/lease-resume.md](docs/design/lease-resume.md); build
+landed on `aligned` (§13 steps 1–7, commits `be301c55`..`1e5cbc6d`).
+
+Caveats carried forward from the honest-limits section below and the
+design doc: the demo proves two-node honest-peer fencing only (not
+BFT); `mesh.lease.enabled` defaults off; the demo runs two processes on
+one host. V1 gaps are now closed: signing forwards end-to-end (full
+`PendingEntry` replicated; holder mirrors + executes with seed-derived
+keys — commits through `ca931bd3`), `activity`/`chat` scopes dropped,
+stale-epoch forwards retry once after a record refresh. Remaining honest
+limits: daemonless CLI bypasses the process-wide gate; approval trust
+(sender asserts `StatusApproved`) is honest-peer, not delegation.
 
 ### What gets built
 
@@ -29,7 +44,8 @@ end to end on real hardware: two nodes, one lease, a kill, a takeover.
   chooses availability and reconciles via hash-chain after partition
   heals.
 - **Signed hash-chained log**: appended only by the current
-  lease-holder (currently `[NOT BUILT]` — plain JSONL trails exist).
+  lease-holder — `pkg/rhizome/lease` `Store` (per-scope JSONL chains,
+  segment rotation, `AddRemote` merge).
 
 ### Success criteria — the demo
 
@@ -58,3 +74,13 @@ clock skew is bounded by assumption, a partitioned minority may stall
 writes until healing, and money-path fencing still relies on the L1
 nonce as final arbiter. Claims beyond that scope are out of bounds until
 the design says otherwise.
+
+## Next milestone: session-home model — **DESIGN ONLY**
+
+Chat/session state is per-device today (why the `chat` lease scope was
+dropped). The agreed direction — sessions have a **home device** that
+owns the authoritative history; "follow chat" migrates home (copy
+session files, update a replicated pointer); appends only at home,
+reads from any replica. Gives chat single-writer semantics without a
+full lease. Full sketch: `docs/design/lease-resume.md` §14. Not yet
+built.

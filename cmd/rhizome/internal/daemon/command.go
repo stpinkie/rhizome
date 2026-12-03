@@ -23,6 +23,7 @@ import (
 	"github.com/stpinkie/rhizome/pkg/rhizome/pair"
 	"github.com/stpinkie/rhizome/pkg/rhizome/swarm"
 	"github.com/stpinkie/rhizome/pkg/rhizome/sync"
+	"github.com/stpinkie/rhizome/pkg/sessionhome"
 	"github.com/stpinkie/rhizome/pkg/skills"
 )
 
@@ -174,6 +175,27 @@ func NewDaemonCommand() *cobra.Command {
 				rhizomeMesh.SetBlobDir(filepath.Join(home, "blobs"))
 				rhizomeMesh.SetEventBus(eventBus)
 
+				// §14 session-home: pinned per-session homes with signed,
+				// hash-chained replicated writes. The service must exist
+				// before Mesh.Start so /rhizome/session-home/1.0.0 registers;
+				// the gateway picks it up for store decoration + endpoints.
+				if cfg.Mesh.SessionHome.Enabled {
+					shCfg := cfg.Mesh.SessionHome
+					shSvc, shErr := sessionhome.NewService(sessionhome.Config{
+						Enabled:          true,
+						MaxSnapshotBytes: shCfg.MaxSnapshotBytes,
+						EventRetention:   shCfg.EventRetention,
+						FetchTimeout:     shCfg.FetchTimeout,
+						WriteTimeout:     shCfg.WriteTimeout,
+					}, filepath.Join(home, "session-home"), rhizomeMesh.PeerIDString(), rhizomeMesh.SessionHomeRemote())
+					if shErr != nil {
+						fmt.Fprintf(os.Stderr, "session-home failed to initialize: %v\n", shErr)
+					} else {
+						rhizomeMesh.SetSessionHomeService(shSvc)
+						gateway.SetSessionHomeService(shSvc)
+					}
+				}
+
 				// Track 143 web3 close-out (economy tag only).
 				wireEconSettler(cfg, home, rhizomeMesh)
 
@@ -219,6 +241,14 @@ func NewDaemonCommand() *cobra.Command {
 					os.Stderr,
 					"swarm.enabled is set but mesh.enabled is off; swarm requires the mesh trust layer",
 				)
+			}
+
+			// A2 lease authority (docs/design/lease-resume.md): per-scope
+			// leases + fencing. Requires the mesh; mesh.lease.enabled gates it.
+			if rhizomeMesh != nil && cfg.Mesh.Lease.Enabled {
+				if err := startLeaseAuthority(ctx, node, derived, home, workspace, cfg); err != nil {
+					fmt.Fprintf(os.Stderr, "lease authority failed to start: %v\n", err)
+				}
 			}
 
 			// acp.server.remote on the headless path: with --no-gateway there

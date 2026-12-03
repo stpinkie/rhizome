@@ -36,10 +36,21 @@ const (
 	cipherXChaCha20Poly1305 = "xchacha20poly1305"
 )
 
+// KeyContext carries the fields a KeyProvider needs to locate or derive
+// the wrapping key for an encrypted record. NodeIdentity and SeedRecord
+// both implement it, so one provider stack protects every at-rest secret.
+type KeyContext interface {
+	// KeyPeerID scopes the keyring account (keyring providers only).
+	KeyPeerID() string
+	// KeySalt is the base64 salt for scrypt derivation (scrypt providers
+	// only); empty when the record carries no salt.
+	KeySalt() string
+}
+
 // KeyProvider supplies the 32-byte symmetric key needed to decrypt an
-// encrypted node identity.
+// encrypted record.
 type KeyProvider interface {
-	Key(ni *NodeIdentity) ([]byte, error)
+	Key(ctx KeyContext) ([]byte, error)
 }
 
 // KeyringProvider retrieves the key from the OS credential store.
@@ -54,17 +65,8 @@ type KeyringProvider struct {
 
 // Key returns the stored base64-encoded key, or an error if the keyring
 // cannot be reached or has no entry for this identity.
-func (k *KeyringProvider) Key(ni *NodeIdentity) ([]byte, error) {
-	service := k.Service
-	if service == "" {
-		service = keyringService
-	}
-	account := k.Account
-	if account == "" {
-		account = keyringAccount + "-" + ni.PeerID
-	}
-
-	secret, err := keyring.Get(service, account)
+func (k *KeyringProvider) Key(ctx KeyContext) ([]byte, error) {
+	secret, err := keyring.Get(k.keyringService(), k.keyringAccount(ctx.KeyPeerID()))
 	if err != nil {
 		return nil, fmt.Errorf("keyring get: %w", err)
 	}
@@ -79,29 +81,34 @@ func (k *KeyringProvider) Key(ni *NodeIdentity) ([]byte, error) {
 }
 
 // StoreKey persists a new random key in the OS keyring.
-func (k *KeyringProvider) StoreKey(ni *NodeIdentity, key []byte) error {
-	service := k.Service
-	if service == "" {
-		service = keyringService
-	}
-	account := k.Account
-	if account == "" {
-		account = keyringAccount + "-" + ni.PeerID
-	}
-	return keyring.Set(service, account, base64.StdEncoding.EncodeToString(key))
+func (k *KeyringProvider) StoreKey(ctx KeyContext, key []byte) error {
+	return keyring.Set(
+		k.keyringService(), k.keyringAccount(ctx.KeyPeerID()),
+		base64.StdEncoding.EncodeToString(key),
+	)
 }
 
 // DeleteKey removes the key from the OS keyring. Used mainly in tests.
-func (k *KeyringProvider) DeleteKey(ni *NodeIdentity) error {
-	service := k.Service
-	if service == "" {
-		service = keyringService
+func (k *KeyringProvider) DeleteKey(ctx KeyContext) error {
+	return keyring.Delete(k.keyringService(), k.keyringAccount(ctx.KeyPeerID()))
+}
+
+func (k *KeyringProvider) keyringService() string {
+	if k.Service != "" {
+		return k.Service
 	}
-	account := k.Account
-	if account == "" {
-		account = keyringAccount + "-" + ni.PeerID
+	return keyringService
+}
+
+// keyringAccount is always peer-scoped so multiple nodes on one machine
+// never share a keyring entry. Account overrides the "node-identity"
+// prefix (e.g. a dedicated "seed-vault" account).
+func (k *KeyringProvider) keyringAccount(peerID string) string {
+	prefix := k.Account
+	if prefix == "" {
+		prefix = keyringAccount
 	}
-	return keyring.Delete(service, account)
+	return prefix + "-" + peerID
 }
 
 // ScryptProvider derives the key from a user passphrase and the salt stored in
@@ -112,11 +119,12 @@ type ScryptProvider struct {
 }
 
 // Key derives the 32-byte AES key using scrypt.
-func (s *ScryptProvider) Key(ni *NodeIdentity) ([]byte, error) {
-	if ni.Salt == "" {
-		return nil, fmt.Errorf("no salt in encrypted identity")
+func (s *ScryptProvider) Key(ctx KeyContext) ([]byte, error) {
+	saltB64 := ctx.KeySalt()
+	if saltB64 == "" {
+		return nil, fmt.Errorf("no salt in encrypted record")
 	}
-	salt, err := base64.StdEncoding.DecodeString(ni.Salt)
+	salt, err := base64.StdEncoding.DecodeString(saltB64)
 	if err != nil {
 		return nil, fmt.Errorf("decode salt: %w", err)
 	}

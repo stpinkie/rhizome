@@ -9,6 +9,7 @@ import (
 
 	"github.com/stpinkie/rhizome/pkg/config"
 	runtimeevents "github.com/stpinkie/rhizome/pkg/events"
+	"github.com/stpinkie/rhizome/pkg/rhizome/identity"
 	"github.com/stpinkie/rhizome/pkg/web3"
 )
 
@@ -25,6 +26,16 @@ func web3Home(t *testing.T) string {
 	t.Setenv("RHIZOME_WALLET_KEYSOURCE", "scrypt")
 	t.Setenv("RHIZOME_WALLET_PASSPHRASE", "test-passphrase")
 	home := t.TempDir()
+	// Seed-derived wallets (WS2): Generate needs a seed vault under
+	// <home>/identity — mirror what `network onboard` writes.
+	seed, err := identity.SeedFromMnemonic(
+		"abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about")
+	if err != nil {
+		t.Fatalf("seed: %v", err)
+	}
+	if err := identity.SaveSeed(home+"/identity", seed, "12D3testpeer", "none", nil); err != nil {
+		t.Fatalf("save seed: %v", err)
+	}
 	stack, err := web3.OpenSigningStack(home, &config.Web3SigningConfig{Enabled: true})
 	if err != nil {
 		t.Fatalf("open stack: %v", err)

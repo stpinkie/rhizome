@@ -963,3 +963,23 @@ func (s *JSONLStore) ListSessions() []string {
 func (s *JSONLStore) Close() error {
 	return nil
 }
+
+// Delete removes all on-disk state for a session: the live JSONL, its
+// metadata, and the archive preserving pre-compaction history. Missing
+// files are not an error.
+func (s *JSONLStore) Delete(_ context.Context, sessionKey string) error {
+	l := s.sessionLock(sessionKey)
+	l.Lock()
+	defer l.Unlock()
+
+	for _, path := range []string{
+		s.jsonlPath(sessionKey),
+		s.metaPath(sessionKey),
+		s.archivePath(sessionKey),
+	} {
+		if err := os.Remove(path); err != nil && !os.IsNotExist(err) {
+			return fmt.Errorf("memory: delete %s: %w", filepath.Base(path), err)
+		}
+	}
+	return nil
+}

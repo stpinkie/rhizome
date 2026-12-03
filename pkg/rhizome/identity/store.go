@@ -43,6 +43,11 @@ type NodeIdentity struct {
 	Cipher string `json:"cipher,omitempty"`
 }
 
+// KeyPeerID and KeySalt implement KeyContext so NodeIdentity can drive
+// the shared KeyProvider stack.
+func (ni *NodeIdentity) KeyPeerID() string { return ni.PeerID }
+func (ni *NodeIdentity) KeySalt() string   { return ni.Salt }
+
 // Save writes the derived identity to identityDir as node.json without
 // encryption. This preserves the legacy behavior for callers that do not need
 // encryption.

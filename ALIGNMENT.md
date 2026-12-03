@@ -44,11 +44,15 @@ pretending to be core.
   relay, DHT; worker-node tier limits public roles.
 - Signed identity: BIP39 master seed → HD derivation. **[PARTIAL]** —
   `pkg/rhizome/identity` does BIP39 → single SLIP-0010 path
-  `m/44'/123456'/0'/<nodeIndex>'` + HKDF-derived network key. The
-  domain-separated multi-path scheme (identity keys / funds keys /
-  session keys) is **[NOT BUILT]** — funds keys are today independent
-  random secp256k1 in `pkg/web3/keys.json`, not mnemonic-derived. The key
-  that syncs state must never be the key that spends.
+  `m/44'/123456'/0'/<nodeIndex>'` + HKDF-derived network key. Funds keys
+  are now mnemonic-derived: the BIP39 seed is stored AEAD-encrypted in a
+  seed vault (`pkg/rhizome/identity/seed.go`, KeyProvider keyring/scrypt)
+  and web3 wallets derive BIP44 `m/44'/60'/0'/0/<i>` secp256k1 keys from
+  it (`pkg/web3/bip32.go`) — same-mnemonic devices share wallets with no
+  secret replication. The broader domain-separated multi-path scheme
+  (session keys etc.) remains **[NOT BUILT]**. The key that syncs state
+  must never be the key that spends — funds keys derive from the seed,
+  not the node/lease keys.
 - State sync: git-style merge, blob dedup. **[EXISTS]** —
   `pkg/rhizome/sync` (go-git packfile transport, deterministic commits),
   `pkg/rhizome/merge` (diff3 three-way), `pkg/rhizome/blob` (offset-resume,
@@ -56,33 +60,55 @@ pretending to be core.
   **[PARTIAL]** — agent manifests are signed (`pkg/rhizome/agentmanifest`)
   but workspace commits are unsigned.
 - Signed **hash-chained log** — appended only by the current lease-holder.
-  **[NOT BUILT]** — no hash-chained or prev-hash log exists anywhere
-  (`econ` ledger and `mesh-audit.jsonl` are plain JSONL). This belongs to
-  the A2 scope, not A1.
+  **[EXISTS]** — `pkg/rhizome/lease` `Store`: per-scope JSONL chains,
+  prev-hash links, size-capped segment rotation, `AddRemote` merge,
+  link verification at open. Appended via the A2 fence gate.
 - Skill/module distribution, signed module catalogs. **[EXISTS]** — mesh
   skill share over `/rhizome/skill/1.0.0`, signed curated skill index
   (`pkg/sigverify`, Track 90), signed module catalog + remote index +
   `module verify` (`pkg/modules`).
 
-### A2. Boot authority — *the milestone-critical, unbuilt piece*
+### A2. Boot authority — *the milestone-critical piece — PROVEN*
 
-All items **[NOT BUILT]** — verified: no lease/fencing/HLC machinery exists
-(any `epoch` hits are swarm-coordinator epochs and econ debt epochs,
-unrelated).
+All items **[EXISTS]** — design: [docs/design/lease-resume.md](docs/design/lease-resume.md);
+build landed on `aligned` (§13 steps 1–7, commits `be301c55`..`1e5cbc6d`).
+Demo: `scripts/demo-lease.sh` — two daemons, SIGKILL the holder, takeover
+~9s ≤ N=20s, epoch advancement, stale-epoch fencing after restart,
+contiguous chains. `mesh.lease.enabled` defaults **off**.
 
 - **Lease:** TTL + heartbeat + automatic acquisition. Expiry is
   time-driven; handoff requires no cooperation from the old holder.
+  **[EXISTS]** — `pkg/rhizome/leasenet` (`/rhizome/lease/1.0.0`,
+  gossip directory, `renewAll` campaigns all unheld scopes each
+  heartbeat → automatic failover).
 - **Fencing epochs:** every state write and every signing request carries
   its epoch; stale-epoch writes are rejected on arrival. Self-fencing on
   partition: a holder that cannot renew stops signing on its own.
+  **[EXISTS]** — `pkg/rhizome/leasegate` gates workspace/signing/config
+  writes and `tasks` admission (`no_lease:` failover class);
+  `ChainEntry{epoch, hlc, payload-hash}` commits each accepted write.
 - **HLC timestamps at ingress:** answers "who spoke first" without
-  synchronized wall clocks.
+  synchronized wall clocks. **[EXISTS]** — `pkg/rhizome/lease` `Clock`,
+  persisted, restart-safe.
 - **Ingress routing:** all surfaces (phone, laptop, old phone) forward to
   the current lease-holder — one voice, arbitration unnecessary.
+  **[PARTIAL]** — `ForwardWrite` implemented end-to-end for `fs_write`,
+  `config_save`, and **signing** (full `PendingEntry` rides the payload;
+  holder mirrors it into its queue — `ExecuteForwarded`, idempotent via
+  `ErrPendingIDExists` — and executes with seed-derived keys; result
+  returns over the wire). Stale-epoch rejects trigger a record refresh +
+  single retry. Remaining gap: daemonless CLI surfaces bypass the
+  process-wide gate (documented honest limit).
 - **Per-datatype CAP policy:** money = fence hard (L1 nonce is the final
   arbiter); conversational state = choose availability, reconcile via
-  hash-chain after partition heals.
-- Status: **NOT BUILT.** This is the research question the project turns on.
+  hash-chain after partition heals. **[EXISTS]** — four scopes
+  (`workspace`, `config`, `signing`, `tasks`) take full leases;
+  `activity`/`chat` were dropped (activity is a derived projection of
+  fenced events; chat is per-device state pending the session-home
+  model — design §14). Per-scope TTL/enable overrides under `mesh.lease.*`.
+- Honest limits (unchanged): two-node honest-peer fencing, not BFT;
+  bounded clock skew by assumption; `swarm`/`blackboard` state out of
+  v1 scope. `swarm.Epoch` renamed `CoordinatorEpoch` to disambiguate.
 
 ### A3. Inference mesh (GPU serving)
 
@@ -107,10 +133,12 @@ unrelated).
 - **Wallet: hot by design** — an agent that spends, not cold storage.
   **[PARTIAL]** — hot key store exists (`pkg/web3/keys.go`: OS keyring /
   scrypt-sealed `keys.json`, per-entry AEAD, pending-approval queue,
-  allowlists + spend caps — v0.12.0 Tracks 77–79). Two-tier design is
-  **[NOT BUILT]**: no TEE/TPM enclave sealing (StrongBox / Secure
-  Enclave / TPM 2.0), no offline root recovery phrase, and funds keys are
-  not yet derived from the BIP39 seed (see A1).
+  allowlists + spend caps — v0.12.0 Tracks 77–79); funds keys derive
+  from the seed vault (A1). Seed-at-rest is now **[EXISTS]** at the
+  software tier — BIP39 seed AEAD-sealed via `KeyProvider`
+  (`pkg/rhizome/identity/seed.go`). Two-tier design partially closed:
+  **[NOT BUILT]** remains TEE/TPM enclave sealing (StrongBox / Secure
+  Enclave / TPM 2.0) as the future hardening tier.
 - **Transaction lifecycle:**
   1. compose + sign **locally** — transaction intent never gossiped.
      **[EXISTS]** for agent sends (`web3_send`/`web3_sign` → pending queue).
@@ -126,8 +154,13 @@ unrelated).
   contract call/send, ERC-20/721, ENS, watch, gated send/sign/approve,
   wallet/pending/status). `pkg/web3` library stays A4; bucket-B packages
   depend on it, never the reverse.
-- **Signing only by the lease-holder** (epoch-checked). **[NOT BUILT]** —
-  depends on A2.
+- **Signing only by the lease-holder** (epoch-checked). **[EXISTS]** —
+  the `signing` scope gate routes `ExecuteApproved` through
+  `leasegate.Check`; non-holders forward the full pending entry to the
+  holder, which mirrors + executes it (`ExecuteForwarded`) and returns
+  the outcome. Honest-peer note: the sender asserts `StatusApproved` —
+  approval trust, not cryptographic delegation; daemonless CLI bypasses
+  the gate (documented).
 
 ### A5. Mesh collaboration — *verified EXISTS, was unnamed until 2026-11-26*
 
@@ -266,9 +299,12 @@ browser, and overstated/understated counts):
    answer them — that is how the September drift happened.
 2. **Cut lines + never-cut list** declared before each wave of work.
 3. **Honest-limits section** required per subsystem: what it does NOT do.
-4. **One milestone at a time.** Current milestone: **two-node E2E demo** —
-   two machines, one agent, lease takeover, live resume over the open
-   internet. Everything in A2 exists to make this pass.
+4. **One milestone at a time.** The two-node lease/resume milestone is
+   **PROVEN** (`scripts/demo-lease.sh`, commits `be301c55`..`1e5cbc6d`):
+   SIGKILL → takeover ~9s ≤ N=20s, epoch fencing, contiguous chains —
+   two processes on one host. Remaining stretch: the same demo across
+   two machines over the open internet (NAT traversal path already
+   exists; untested for lease traffic).
 5. README describes bucket A only. No inherited marketing drift (upstream
    star counts, upstream feature lists).
 6. Planning documents are human-questioned before, not reviewed after.
