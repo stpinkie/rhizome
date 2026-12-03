@@ -180,6 +180,12 @@ func (rt *Runtime) RejectDraft(workspace, draftID, reason string) (SkillDraft, e
 	if err := store.SaveDrafts([]SkillDraft{draft}); err != nil {
 		return SkillDraft{}, err
 	}
+	rt.observe(workspace, "draft.rejected", map[string]any{
+		"draft_id":         draft.ID,
+		"target_skill":     draft.TargetSkillName,
+		"source_record_id": draft.SourceRecordID,
+		"reason":           reason,
+	})
 	return draft, nil
 }
 

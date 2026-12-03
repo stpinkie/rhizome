@@ -261,6 +261,24 @@ const (
 	KindSwarmContextWritten Kind = "swarm.context.written"
 	// KindSwarmError is emitted when a swarm operation fails.
 	KindSwarmError Kind = "swarm.error"
+	// KindEvolutionRunStarted is emitted when a cold-path run begins.
+	KindEvolutionRunStarted Kind = "evolution.run.started"
+	// KindEvolutionRunFinished is emitted when a cold-path run ends.
+	KindEvolutionRunFinished Kind = "evolution.run.finished"
+	// KindEvolutionDraftCandidate is emitted when a draft enters candidate state.
+	KindEvolutionDraftCandidate Kind = "evolution.draft.candidate"
+	// KindEvolutionDraftQuarantined is emitted when a draft is quarantined.
+	KindEvolutionDraftQuarantined Kind = "evolution.draft.quarantined"
+	// KindEvolutionDraftAccepted is emitted when a draft is accepted/applied.
+	KindEvolutionDraftAccepted Kind = "evolution.draft.accepted"
+	// KindEvolutionDraftRejected is emitted when a draft is rejected.
+	KindEvolutionDraftRejected Kind = "evolution.draft.rejected"
+	// KindEvolutionSkillApplied is emitted when a draft's skill change lands.
+	KindEvolutionSkillApplied Kind = "evolution.skill.applied"
+	// KindEvolutionSkillRollback is emitted when a skill rollback completes.
+	KindEvolutionSkillRollback Kind = "evolution.skill.rollback"
+	// KindEvolutionSkillLifecycle is emitted on archive/restore transitions.
+	KindEvolutionSkillLifecycle Kind = "evolution.skill.lifecycle"
 )
 
 var knownKinds = []Kind{
@@ -370,6 +388,15 @@ var knownKinds = []Kind{
 	KindSwarmContextNote,
 	KindSwarmContextWritten,
 	KindSwarmError,
+	KindEvolutionRunStarted,
+	KindEvolutionRunFinished,
+	KindEvolutionDraftCandidate,
+	KindEvolutionDraftQuarantined,
+	KindEvolutionDraftAccepted,
+	KindEvolutionDraftRejected,
+	KindEvolutionSkillApplied,
+	KindEvolutionSkillRollback,
+	KindEvolutionSkillLifecycle,
 }
 
 // KnownKinds returns the runtime event kinds declared by this package.

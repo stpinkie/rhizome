@@ -1,6 +1,7 @@
 package agentmanifest
 
 import (
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -81,4 +82,20 @@ func TestManifestSaveLoadAll(t *testing.T) {
 func TestManifestSaveToRejectsBadID(t *testing.T) {
 	m := Manifest{AgentID: "../escape"}
 	assert.Error(t, m.SaveTo(t.TempDir()))
+}
+
+func TestEvolvedSkillSummaryFor(t *testing.T) {
+	assert.Nil(t, EvolvedSkillSummaryFor(nil))
+	assert.Nil(t, EvolvedSkillSummaryFor([]string{}))
+
+	a := EvolvedSkillSummaryFor([]string{"beta", "alpha"})
+	b := EvolvedSkillSummaryFor([]string{"alpha", "beta"})
+	require.NotNil(t, a)
+	assert.Equal(t, 2, a.Count)
+	assert.Equal(t, a.Digest, b.Digest) // order-insensitive
+	assert.True(t, strings.HasPrefix(a.Digest, "sha256:"))
+
+	c := EvolvedSkillSummaryFor([]string{"alpha"})
+	require.NotNil(t, c)
+	assert.NotEqual(t, a.Digest, c.Digest)
 }

@@ -60,6 +60,8 @@ func (h *evolutionHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		h.handleRecords(w, r)
 	case sub == "skills" && r.Method == http.MethodGet:
 		h.handleSkills(w, r)
+	case sub == "activity" && r.Method == http.MethodGet:
+		h.handleActivity(w, r)
 	case sub == "run" && r.Method == http.MethodPost:
 		h.handleRun(w, r)
 	case sub == "prune" && r.Method == http.MethodPost:
@@ -111,7 +113,91 @@ func (h *evolutionHandler) handleStatus(w http.ResponseWriter, _ *http.Request) 
 			out["last_runs"] = runs
 		}
 	}
+	// Persisted run history: the audit trail survives restarts, unlike the
+	// in-memory last_runs above.
+	if recent := h.recentRunFinishes(10); len(recent) > 0 {
+		out["recent_runs"] = recent
+	}
 	writeJSON(w, http.StatusOK, out)
+}
+
+// recentRunFinishes returns the newest run.finished audit entries across
+// all known evolution state roots, newest-first.
+func (h *evolutionHandler) recentRunFinishes(limit int) []evolution.AuditEntry {
+	entries, err := h.auditEntries("", limit*4, "run.finished")
+	if err != nil || len(entries) == 0 {
+		return nil
+	}
+	if len(entries) > limit {
+		entries = entries[:limit]
+	}
+	return entries
+}
+
+// handleActivity serves GET /evolution/activity?workspace=&tail=&kind= —
+// the persisted evolution audit trail (Track 155).
+func (h *evolutionHandler) handleActivity(w http.ResponseWriter, r *http.Request) {
+	workspace := evolution.ResolveWorkspacePath(r.URL.Query().Get("workspace"))
+	tail := 50
+	if raw := r.URL.Query().Get("tail"); raw != "" {
+		if n, err := strconv.Atoi(raw); err == nil && n > 0 {
+			tail = n
+		}
+	}
+	if tail > 500 {
+		tail = 500
+	}
+	kind := strings.TrimSpace(r.URL.Query().Get("kind"))
+	kind = strings.TrimPrefix(kind, "evolution.")
+	entries, err := h.auditEntries(workspace, tail, kind)
+	if err != nil {
+		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"activity": entries})
+}
+
+// auditEntries merges audit tails across the relevant state roots. A shared
+// state_dir produces one file serving every workspace — dedup roots so the
+// same file is not read once per workspace. Entries are filtered by op
+// prefix ("run." matches run.started/run.finished) and returned
+// newest-first.
+func (h *evolutionHandler) auditEntries(workspace string, tail int, opPrefix string) ([]evolution.AuditEntry, error) {
+	workspaces := h.workspaces()
+	if workspace != "" {
+		workspaces = []string{workspace}
+	}
+	var stateDir string
+	if h.cfg != nil {
+		stateDir = h.cfg.Evolution.StateDir
+	}
+	seenRoots := make(map[string]struct{})
+	merged := make([]evolution.AuditEntry, 0, tail)
+	for _, ws := range workspaces {
+		root := evolution.NewPaths(ws, stateDir).RootDir
+		if _, ok := seenRoots[root]; ok {
+			continue
+		}
+		seenRoots[root] = struct{}{}
+		entries, err := evolution.LoadAuditTail(root, tail)
+		if err != nil {
+			return nil, err
+		}
+		for _, e := range entries {
+			if workspace != "" && e.Workspace != "" && e.Workspace != workspace {
+				continue
+			}
+			if opPrefix != "" && !strings.HasPrefix(e.Op, opPrefix) {
+				continue
+			}
+			merged = append(merged, e)
+		}
+	}
+	evolution.SortAuditEntries(merged)
+	if len(merged) > tail {
+		merged = merged[:tail]
+	}
+	return merged, nil
 }
 
 func (h *evolutionHandler) handleDrafts(w http.ResponseWriter, r *http.Request) {

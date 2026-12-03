@@ -149,6 +149,15 @@ func (rt *Runtime) RollbackSkill(
 	if err := applier.PruneBackups(workspace, skillName, rt.cfg.EffectiveBackupKeep()); err != nil {
 		return result, fmt.Errorf("prune backups: %w", err)
 	}
+	rt.observe(workspace, "skill.rollback", map[string]any{
+		"skill":            skillName,
+		"restored":         result.Restored,
+		"removed":          result.Removed,
+		"restored_version": result.RestoredVersion,
+		"previous_version": result.PreviousVersion,
+		"backed_up_to":     result.BackedUpTo,
+		"to":               req.To,
+	})
 	return result, nil
 }
 

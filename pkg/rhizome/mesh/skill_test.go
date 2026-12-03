@@ -184,3 +184,29 @@ func TestSkillBundlePackUnpack(t *testing.T) {
 	assert.FileExists(t, filepath.Join(dest, "SKILL.md"))
 	assert.FileExists(t, filepath.Join(dest, "scripts", "run.sh"))
 }
+
+// Track 156: the evolution provenance marker rides inside the bundle so a
+// pulled evolved skill keeps its generating-draft identity.
+func TestSkillBundlePreservesEvolutionOrigin(t *testing.T) {
+	src := t.TempDir()
+	require.NoError(t, os.WriteFile(filepath.Join(src, "SKILL.md"),
+		[]byte("---\nname: s\ndescription: d\n---\nbody\n"), 0o644))
+	require.NoError(t, skills.WriteEvolutionOrigin(src, skills.EvolutionOriginMeta{
+		OriginKind: skills.EvolutionOriginKind,
+		DraftID:    "draft-abc",
+		Review:     "accept",
+	}))
+
+	zipPath := filepath.Join(t.TempDir(), "s.zip")
+	require.NoError(t, skills.PackSkillDir(src, zipPath))
+
+	dest := filepath.Join(t.TempDir(), "s")
+	require.NoError(t, os.MkdirAll(dest, 0o755))
+	_, err := skills.UnpackSkillBundle(zipPath, "s", dest)
+	require.NoError(t, err)
+
+	meta, err := skills.ReadEvolutionOrigin(dest)
+	require.NoError(t, err)
+	assert.Equal(t, "draft-abc", meta.DraftID)
+	assert.Equal(t, skills.EvolutionOriginKind, meta.OriginKind)
+}

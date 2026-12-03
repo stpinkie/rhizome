@@ -104,8 +104,9 @@ contiguous chains. `mesh.lease.enabled` defaults **off**.
   hash-chain after partition heals. **[EXISTS]** — four scopes
   (`workspace`, `config`, `signing`, `tasks`) take full leases;
   `activity`/`chat` were dropped (activity is a derived projection of
-  fenced events; chat is per-device state pending the session-home
-  model — design §14). Per-scope TTL/enable overrides under `mesh.lease.*`.
+  fenced events; chat sessions are per-device state replicated by the
+  session-home model — `pkg/sessionhome`, lease-resume §14, merged via
+  PR #114). Per-scope TTL/enable overrides under `mesh.lease.*`.
 - Honest limits (unchanged): two-node honest-peer fencing, not BFT;
   bounded clock skew by assumption; `swarm`/`blackboard` state out of
   v1 scope. `swarm.Epoch` renamed `CoordinatorEpoch` to disambiguate.

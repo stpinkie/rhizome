@@ -387,6 +387,10 @@ type PullSkillResult struct {
 	Suspicious bool     `json:"suspicious"`
 	Matches    []string `json:"matches,omitempty"`
 	Ref        string   `json:"ref"`
+	// EvolutionDraftID is set when the pulled bundle carried an
+	// .evolution-origin.json marker — the skill arrived with its
+	// evolution provenance intact.
+	EvolutionDraftID string `json:"evolution_draft_id,omitempty"`
 }
 
 // PullSkill fetches a skill bundle from a trusted peer and installs it under
@@ -454,6 +458,12 @@ func (m *Mesh) PullSkill(ctx context.Context, pid peer.ID, name string, allowSus
 	if err := skills.WriteSkillOrigin(dest, "mesh", "mesh:"+pid.String()); err != nil {
 		return PullSkillResult{}, fmt.Errorf("write origin metadata: %w", err)
 	}
+	// The bundle carried .evolution-origin.json through unpack — surface
+	// the generating draft id so callers can see evolution provenance.
+	var evolutionDraftID string
+	if meta, err := skills.ReadEvolutionOrigin(dest); err == nil {
+		evolutionDraftID = meta.DraftID
+	}
 
 	m.auditMesh(pid, "skill.pull", "", name, "ok", started, "")
 	m.publishMeshEvent(runtimeevents.KindMeshSkillPull, map[string]any{
@@ -462,10 +472,11 @@ func (m *Mesh) PullSkill(ctx context.Context, pid peer.ID, name string, allowSus
 		"suspicious": scan.Suspicious,
 	})
 	return PullSkillResult{
-		Name:       name,
-		Dir:        dest,
-		Suspicious: scan.Suspicious,
-		Matches:    scan.Matches,
-		Ref:        resp.Ref,
+		Name:              name,
+		Dir:               dest,
+		Suspicious:        scan.Suspicious,
+		Matches:           scan.Matches,
+		Ref:               resp.Ref,
+		EvolutionDraftID:  evolutionDraftID,
 	}, nil
 }

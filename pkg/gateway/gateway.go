@@ -55,6 +55,7 @@ import (
 	"github.com/stpinkie/rhizome/pkg/rhizome/agentmanifest"
 	"github.com/stpinkie/rhizome/pkg/rhizome/agentrpc"
 	"github.com/stpinkie/rhizome/pkg/rhizome/mesh"
+	"github.com/stpinkie/rhizome/pkg/skills"
 	"github.com/stpinkie/rhizome/pkg/state"
 	"github.com/stpinkie/rhizome/pkg/tools"
 	toolshared "github.com/stpinkie/rhizome/pkg/tools/shared"
@@ -284,6 +285,10 @@ func RunWithMesh(
 					Models:  append([]string{inst.Model}, inst.Fallbacks...),
 					Skills:  append([]string(nil), inst.SkillsFilter...),
 				}
+				// Evolved-skill summary: count + digest only — peers learn
+				// that evolution produced skills, never which ones.
+				in.EvolvedSkills = agentmanifest.EvolvedSkillSummaryFor(
+					skills.EvolvedSkillNames(inst.Workspace))
 				if d, ok := registry.GetAgentDescriptor(inst.ID); ok && d != nil {
 					in.Persona = d.Description
 					if in.Name == "" {

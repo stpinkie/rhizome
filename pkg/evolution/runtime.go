@@ -35,6 +35,10 @@ type RuntimeOptions struct {
 	SuccessJudgeFactory func(workspace string) SuccessJudge
 	Applier             *Applier
 	ApplierFactory      func(workspace string) *Applier
+	// Emit, when set, receives every lifecycle event as
+	// ("evolution.<op>", attrs) — the agent bridge publishes these on the
+	// runtime event bus. The audit trail is written regardless.
+	Emit func(kind string, attrs map[string]any)
 }
 
 type Runtime struct {
@@ -52,6 +56,8 @@ type Runtime struct {
 	successJudgeFactory func(workspace string) SuccessJudge
 	applier             *Applier
 	applierFactory      func(workspace string) *Applier
+	emit                func(kind string, attrs map[string]any)
+	auditLoggers        map[string]*auditLogger
 }
 
 type TurnCaseInput struct {
@@ -104,6 +110,7 @@ func NewRuntime(opts RuntimeOptions) (*Runtime, error) {
 		successJudgeFactory: opts.SuccessJudgeFactory,
 		applier:             opts.Applier,
 		applierFactory:      opts.ApplierFactory,
+		emit:                opts.Emit,
 	}, nil
 }
 
@@ -238,7 +245,7 @@ func uniqueTrimmedNames(values []string) []string {
 	return out
 }
 
-func (rt *Runtime) RunColdPathOnce(ctx context.Context, workspace string) error {
+func (rt *Runtime) RunColdPathOnce(ctx context.Context, workspace string) (runErr error) {
 	if rt == nil || !rt.cfg.Enabled || workspace == "" {
 		return nil
 	}
@@ -253,6 +260,22 @@ func (rt *Runtime) RunColdPathOnce(ctx context.Context, workspace string) error 
 		})
 		return nil
 	}
+
+	rt.observe(workspace, "run.started", map[string]any{
+		"mode":   mode,
+		"run_id": runID,
+	})
+	started := rt.now()
+	defer func() {
+		attrs := map[string]any{
+			"run_id":      runID,
+			"duration_ms": rt.now().Sub(started).Milliseconds(),
+		}
+		if runErr != nil {
+			attrs["error"] = runErr.Error()
+		}
+		rt.observe(workspace, "run.finished", attrs)
+	}()
 
 	logger.InfoCF("evolution", "Started cold path run", map[string]any{
 		"workspace": workspace,
@@ -422,6 +445,14 @@ func (rt *Runtime) RunColdPathOnce(ctx context.Context, workspace string) error 
 			if saveErr := store.SaveDrafts([]SkillDraft{draft}); saveErr != nil {
 				return saveErr
 			}
+			rt.observe(workspace, "draft.quarantined", map[string]any{
+				"draft_id":         draft.ID,
+				"target_skill":     draft.TargetSkillName,
+				"source_record_id": draft.SourceRecordID,
+				"status":           string(draft.Status),
+				"findings":         draft.ScanFindings,
+				"run_id":           runID,
+			})
 			continue
 		}
 		if park := rt.autoApplyParkReason(applier, draft, autoApplyBudget); park != "" {
@@ -802,6 +833,22 @@ func (rt *Runtime) finalizeDraft(
 	draft.Status = review.Status
 	draft.ReviewNotes = append([]string(nil), review.ReviewNotes...)
 	draft.ReviewNotes = append(draft.ReviewNotes, normalizationNotes...)
+	if draft.Status == DraftStatusCandidate {
+		rt.observe(workspace, "draft.candidate", map[string]any{
+			"draft_id":         draft.ID,
+			"target_skill":     draft.TargetSkillName,
+			"source_record_id": draft.SourceRecordID,
+			"change_kind":      string(draft.ChangeKind),
+		})
+	} else {
+		rt.observe(workspace, "draft.quarantined", map[string]any{
+			"draft_id":         draft.ID,
+			"target_skill":     draft.TargetSkillName,
+			"source_record_id": draft.SourceRecordID,
+			"status":           string(draft.Status),
+			"findings":         review.Findings,
+		})
+	}
 	if len(review.Findings) == 0 {
 		draft.ScanFindings = nil
 		return draft
@@ -1472,6 +1519,15 @@ func (rt *Runtime) applyCandidateDraft(
 		})
 		draft.Status = DraftStatusQuarantined
 		draft.ScanFindings = appendUniqueStrings(draft.ScanFindings, fmt.Sprintf("apply failed: %v", err))
+		rt.observe(workspace, "draft.quarantined", map[string]any{
+			"draft_id":     draft.ID,
+			"target_skill": draft.TargetSkillName,
+			"status":       string(draft.Status),
+			"reason":       "apply failed",
+			"error":        err.Error(),
+			"via":          via,
+			"run_id":       runID,
+		})
 		if auditErr := rt.recordRollbackAudit(store, draft, err); auditErr != nil {
 			draft.ScanFindings = appendUniqueStrings(
 				draft.ScanFindings,
@@ -1528,6 +1584,15 @@ func (rt *Runtime) applyCandidateDraft(
 		})
 		draft.Status = DraftStatusQuarantined
 		draft.ScanFindings = appendUniqueStrings(draft.ScanFindings, fmt.Sprintf("provenance write failed: %v", err))
+		rt.observe(workspace, "draft.quarantined", map[string]any{
+			"draft_id":     draft.ID,
+			"target_skill": draft.TargetSkillName,
+			"status":       string(draft.Status),
+			"reason":       "provenance write failed",
+			"error":        err.Error(),
+			"via":          via,
+			"run_id":       runID,
+		})
 		if rollbackErr := rollback(); rollbackErr != nil {
 			draft.ScanFindings = appendUniqueStrings(
 				draft.ScanFindings,
@@ -1568,6 +1633,15 @@ func (rt *Runtime) applyCandidateDraft(
 		})
 		draft.Status = DraftStatusQuarantined
 		draft.ScanFindings = appendUniqueStrings(draft.ScanFindings, fmt.Sprintf("profile save failed: %v", err))
+		rt.observe(workspace, "draft.quarantined", map[string]any{
+			"draft_id":     draft.ID,
+			"target_skill": draft.TargetSkillName,
+			"status":       string(draft.Status),
+			"reason":       "profile save failed",
+			"error":        err.Error(),
+			"via":          via,
+			"run_id":       runID,
+		})
 		if rollbackErr := rollback(); rollbackErr != nil {
 			draft.ScanFindings = appendUniqueStrings(
 				draft.ScanFindings,
@@ -1609,6 +1683,22 @@ func (rt *Runtime) applyCandidateDraft(
 		"draft_id":     draft.ID,
 		"target_skill": draft.TargetSkillName,
 		"run_id":       runID,
+	})
+	rt.observe(workspace, "draft.accepted", map[string]any{
+		"draft_id":         draft.ID,
+		"target_skill":     draft.TargetSkillName,
+		"source_record_id": draft.SourceRecordID,
+		"change_kind":      string(draft.ChangeKind),
+		"via":              via,
+		"run_id":           runID,
+	})
+	rt.observe(workspace, "skill.applied", map[string]any{
+		"draft_id":    draft.ID,
+		"skill":       draft.TargetSkillName,
+		"change_kind": string(draft.ChangeKind),
+		"version":     draft.ID,
+		"via":         via,
+		"run_id":      runID,
 	})
 	return draft, nil
 }

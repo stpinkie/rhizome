@@ -274,6 +274,23 @@ func (b *evolutionBridge) setCurrentCheck(check func(*evolutionBridge) bool) {
 	b.isCurrent = check
 }
 
+// setEmit wires the evolution runtime's lifecycle events onto the agent
+// loop's runtime event bus. Called after the bus exists — the bridge is
+// constructed before AgentLoop owns one.
+func (b *evolutionBridge) setEmit(bus runtimeevents.Bus) {
+	if b == nil || b.runtime == nil || bus == nil {
+		return
+	}
+	b.runtime.SetEmit(func(kind string, attrs map[string]any) {
+		bus.PublishNonBlocking(runtimeevents.Event{
+			Kind:     runtimeevents.Kind(kind),
+			Source:   runtimeevents.Source{Component: "evolution"},
+			Severity: runtimeevents.SeverityInfo,
+			Attrs:    attrs,
+		})
+	})
+}
+
 func (b *evolutionBridge) startScheduledColdPath(workspace string, times []string) {
 	if b == nil || b.coldPathRunner == nil || len(times) == 0 {
 		return
