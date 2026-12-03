@@ -94,3 +94,13 @@ scope is `session.SessionStore` JSONL sessions (ACP/SubTurn ephemeral
 sessions unchanged); replicas learn a remote home only via migration or
 a `home` event — first contact defaults to local-home; replica interest
 push is best-effort (pull catch-up always works).
+
+## v0.18.0 — agent self-evolution — **SHIPPED** (Tracks 148–157; 158 pending tag)
+
+Per-turn learning records → clustered patterns → LLM skill drafts →
+guarded apply with provenance, rollback, retention, and feedback —
+plus observability (`evolution.*` events + audit trail), evolved-skill
+mesh sharing with manifest summaries, and a first-cut web review panel.
+Operator docs: `docs/guides/evolution.md`,
+`docs/operations/evolution-review.md`; release notes
+`docs/release-notes/v0.18.0.md`.
