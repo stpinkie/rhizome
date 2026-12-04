@@ -11,6 +11,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"math/big"
+	"strconv"
 	"strings"
 	"time"
 
@@ -576,6 +577,19 @@ func runSendStatus(ctx context.Context, d *SigningDeps, args map[string]any) (an
 		if err == nil {
 			if rcpt, derr := web3.DecodeReceipt(raw); derr == nil && rcpt != nil {
 				res["receipt"] = rcpt
+				// Opt-in state-proof verification (tools.web3.signing.
+				// verify_state_proofs): proves the RPC's claimed account
+				// state at the receipt block is self-consistent.
+				if d.Cfg != nil && d.Cfg.Tools.Web3.Signing.VerifyStateProofs &&
+					rcpt.BlockNumber > 0 && entry.To != "" {
+					tag := "0x" + strconv.FormatUint(rcpt.BlockNumber, 16)
+					if v, verr := web3.VerifyAccountProofAt(
+						ctx, d.Provider.Call, entry.To, tag); verr != nil {
+						res["state_proof_error"] = verr.Error()
+					} else {
+						res["state_proof"] = v
+					}
+				}
 			}
 		}
 	}

@@ -2831,6 +2831,60 @@ func (m *Mesh) verifyRequest(from peer.ID, req agentrpc.Request) error {
 	if !ok {
 		return fmt.Errorf("invalid request signature from peer %s", from)
 	}
+	if m.cfg.RequireInferenceToken {
+		if err := m.checkInferenceToken(from, req); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// MintCallToken issues an InferenceToken grant under this node's identity
+// for peers that enforce mesh.require_inference_token. The caller embeds
+// the JSON on agentrpc.Request.InferenceToken.
+func (m *Mesh) MintCallToken(
+	subject, model string, maxTokens int, ttl time.Duration,
+) (*InferenceToken, error) {
+	return MintInferenceToken(m.id.PrivateKey, m.node.ID(), subject, model, maxTokens, ttl)
+}
+
+// checkInferenceToken enforces mesh.require_inference_token: the request
+// must carry a signed InferenceToken grant from a trusted issuer covering
+// the requested model, with a subject naming this request's agent or the
+// calling peer. Token nonces are bounded by expiry — the request's own
+// nonce/timestamp replay guard still applies independently.
+func (m *Mesh) checkInferenceToken(from peer.ID, req agentrpc.Request) error {
+	if len(req.InferenceToken) == 0 {
+		return fmt.Errorf("inference_token: request carries no capability token")
+	}
+	var tok InferenceToken
+	if err := json.Unmarshal(req.InferenceToken, &tok); err != nil {
+		return fmt.Errorf("inference_token: decode: %v", err)
+	}
+	issuer, err := peer.Decode(tok.Issuer)
+	if err != nil {
+		return fmt.Errorf("inference_token: bad issuer %q", tok.Issuer)
+	}
+	if !m.isTrusted(issuer) {
+		return fmt.Errorf("inference_token: untrusted issuer %s", tok.Issuer)
+	}
+	pub, ok := m.PeerManifestKey(tok.Issuer)
+	if !ok {
+		return fmt.Errorf("inference_token: no key for issuer %s", tok.Issuer)
+	}
+	if err := tok.Verify(pub, time.Now()); err != nil {
+		return fmt.Errorf("inference_token: %w", err)
+	}
+	if tok.Subject != "" && tok.Subject != req.TargetAgentID && tok.Subject != from.String() {
+		return fmt.Errorf(
+			"inference_token: subject %q does not cover agent %q",
+			tok.Subject, req.TargetAgentID)
+	}
+	if !tok.AuthorizeModel(req.Model) {
+		return fmt.Errorf(
+			"inference_token: model %q not covered by token for %q",
+			req.Model, tok.Model)
+	}
 	return nil
 }
 

@@ -217,6 +217,11 @@ type MeshConfig struct {
 	// peers (a mesh.cap.unsigned event is emitted either way). Not omitempty
 	// so an explicit false survives config write-back.
 	RequireSignedCaps bool `json:"require_signed_caps"`
+	// RequireInferenceToken rejects inbound remote agent requests that do
+	// not carry a valid signed InferenceToken grant from a trusted issuer
+	// (mesh.inference_token enforcement, A3 depth). Default off — opt-in
+	// per node.
+	RequireInferenceToken bool `json:"require_inference_token,omitempty"`
 
 	// BlobEnabled serves the /rhizome/blob/1.0.0 transfer protocol so remote
 	// tasks can carry attachments and return artifacts. Defaults to true when
@@ -2381,6 +2386,12 @@ type Web3SigningConfig struct {
 	ChainIDs []uint64 `json:"chain_ids,omitempty" yaml:"-"`
 	// ApprovalTimeoutSeconds bounds pending approvals (0 → default 15m).
 	ApprovalTimeoutSeconds int `json:"approval_timeout_seconds,omitempty" yaml:"-"`
+	// VerifyStateProofs makes web3_send_status additionally fetch an
+	// eth_getProof account proof for the send's `to` address at the
+	// receipt block and verify it against that block's stateRoot — an
+	// opt-in self-consistency check on the RPC's claimed state (not
+	// canonicality without a light client). Default off.
+	VerifyStateProofs bool `json:"verify_state_proofs,omitempty" yaml:"-"`
 }
 
 // GetApprovalTimeout returns the configured approval TTL or the default.
