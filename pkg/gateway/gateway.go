@@ -54,6 +54,7 @@ import (
 	"github.com/stpinkie/rhizome/pkg/providers"
 	"github.com/stpinkie/rhizome/pkg/rhizome/agentmanifest"
 	"github.com/stpinkie/rhizome/pkg/rhizome/agentrpc"
+	"github.com/stpinkie/rhizome/pkg/rhizome/attest"
 	"github.com/stpinkie/rhizome/pkg/rhizome/mesh"
 	"github.com/stpinkie/rhizome/pkg/skills"
 	"github.com/stpinkie/rhizome/pkg/state"
@@ -335,6 +336,10 @@ func RunWithMesh(
 		rhizomeMesh.SetManifestRevocationSource(func() []agentmanifest.Revocation {
 			return agentmanifest.LoadRevocations(manifestDir)
 		})
+		// Attestation receipts (Track 165): bounded JSONL trail under the
+		// synced agents/ dir; contents ride capability announces.
+		rhizomeMesh.SetAttestStore(attest.NewStore(
+			filepath.Join(manifestDir, "attestations"), cfg.Mesh.AttestMax))
 		// The media store lets the mesh register fetched attachments and
 		// resolve result artifacts for remote tasks.
 		rhizomeMesh.SetMediaStore(mediaStore)
@@ -769,6 +774,20 @@ func setupAndStartServices(
 		}
 	}
 
+	attestHandler := newNetworkAttestHandler(rhizomeMesh, authToken)
+	for _, pattern := range []string{
+		"/network/attest",
+		"/network/attest/show",
+		"/network/attest/verify",
+		"/network/attest/endorse",
+	} {
+		if err = runningServices.ChannelManager.RegisterHTTPHandler(
+			pattern, attestHandler,
+		); err != nil {
+			return nil, fmt.Errorf("error registering network attest handler: %w", err)
+		}
+	}
+
 	if err = runningServices.ChannelManager.RegisterHTTPHandler(
 		"/network/trace",
 		newNetworkTraceHandler(rhizomeMesh, authToken),
@@ -847,7 +866,7 @@ func setupAndStartServices(
 		}
 	}
 
-	evolutionHdl := newEvolutionHandler(agentLoop, cfg, authToken)
+	evolutionHdl := newEvolutionHandler(agentLoop, cfg, authToken, rhizomeMesh)
 	for _, path := range []string{"/evolution", "/evolution/"} {
 		if err = runningServices.ChannelManager.RegisterHTTPHandler(path, evolutionHdl); err != nil {
 			return nil, fmt.Errorf("error registering evolution handler %s: %w", path, err)

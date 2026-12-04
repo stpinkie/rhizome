@@ -44,7 +44,7 @@ func seedDraft(t *testing.T, cfg *config.Config, workspace, id, status string) {
 
 func TestEvolutionHandlerRequiresAuth(t *testing.T) {
 	cfg, _ := testEvolutionConfig(t)
-	h := newEvolutionHandler(nil, cfg, testTasksToken)
+	h := newEvolutionHandler(nil, cfg, testTasksToken, nil)
 
 	rec := httptest.NewRecorder()
 	h.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/evolution/status", nil))
@@ -55,7 +55,7 @@ func TestEvolutionHandlerRequiresAuth(t *testing.T) {
 
 func TestEvolutionHandlerUnknownEndpoint(t *testing.T) {
 	cfg, _ := testEvolutionConfig(t)
-	h := newEvolutionHandler(nil, cfg, testTasksToken)
+	h := newEvolutionHandler(nil, cfg, testTasksToken, nil)
 
 	rec := httptest.NewRecorder()
 	h.ServeHTTP(rec, authedRequest(http.MethodGet, "/evolution/bogus", nil))
@@ -66,7 +66,7 @@ func TestEvolutionHandlerUnknownEndpoint(t *testing.T) {
 
 func TestEvolutionHandlerStatus(t *testing.T) {
 	cfg, workspace := testEvolutionConfig(t)
-	h := newEvolutionHandler(nil, cfg, testTasksToken)
+	h := newEvolutionHandler(nil, cfg, testTasksToken, nil)
 
 	rec := httptest.NewRecorder()
 	h.ServeHTTP(rec, authedRequest(http.MethodGet, "/evolution/status", nil))
@@ -93,7 +93,7 @@ func TestEvolutionHandlerDrafts(t *testing.T) {
 	cfg, workspace := testEvolutionConfig(t)
 	seedDraft(t, cfg, workspace, "draft-1", "candidate")
 	seedDraft(t, cfg, workspace, "draft-2", "accepted")
-	h := newEvolutionHandler(nil, cfg, testTasksToken)
+	h := newEvolutionHandler(nil, cfg, testTasksToken, nil)
 
 	rec := httptest.NewRecorder()
 	h.ServeHTTP(rec, authedRequest(http.MethodGet, "/evolution/drafts", nil))
@@ -131,7 +131,7 @@ func TestEvolutionHandlerRecords(t *testing.T) {
 	}); err != nil {
 		t.Fatalf("AppendTaskRecord: %v", err)
 	}
-	h := newEvolutionHandler(nil, cfg, testTasksToken)
+	h := newEvolutionHandler(nil, cfg, testTasksToken, nil)
 
 	rec := httptest.NewRecorder()
 	h.ServeHTTP(rec, authedRequest(http.MethodGet, "/evolution/records?kind=task", nil))
@@ -168,7 +168,7 @@ func TestEvolutionHandlerSkills(t *testing.T) {
 	}); err != nil {
 		t.Fatalf("SaveProfile: %v", err)
 	}
-	h := newEvolutionHandler(nil, cfg, testTasksToken)
+	h := newEvolutionHandler(nil, cfg, testTasksToken, nil)
 
 	rec := httptest.NewRecorder()
 	h.ServeHTTP(rec, authedRequest(http.MethodGet, "/evolution/skills", nil))
@@ -190,7 +190,7 @@ func TestEvolutionHandlerSkills(t *testing.T) {
 // answers 503, not a silent store write.
 func TestEvolutionHandlerRunNeedsAgentLoop(t *testing.T) {
 	cfg, _ := testEvolutionConfig(t)
-	h := newEvolutionHandler(nil, cfg, testTasksToken)
+	h := newEvolutionHandler(nil, cfg, testTasksToken, nil)
 
 	rec := httptest.NewRecorder()
 	h.ServeHTTP(rec, authedRequest(http.MethodPost, "/evolution/run",
@@ -203,7 +203,7 @@ func TestEvolutionHandlerRunNeedsAgentLoop(t *testing.T) {
 func TestEvolutionHandlerDraftActionNeedsAgentLoop(t *testing.T) {
 	cfg, workspace := testEvolutionConfig(t)
 	seedDraft(t, cfg, workspace, "draft-1", "candidate")
-	h := newEvolutionHandler(nil, cfg, testTasksToken)
+	h := newEvolutionHandler(nil, cfg, testTasksToken, nil)
 
 	for _, action := range []string{"accept", "reject"} {
 		rec := httptest.NewRecorder()
@@ -223,7 +223,7 @@ func TestEvolutionHandlerDraftActionNeedsAgentLoop(t *testing.T) {
 
 func TestEvolutionHandlerDraftActionMethodNotAllowed(t *testing.T) {
 	cfg, _ := testEvolutionConfig(t)
-	h := newEvolutionHandler(nil, cfg, testTasksToken)
+	h := newEvolutionHandler(nil, cfg, testTasksToken, nil)
 
 	rec := httptest.NewRecorder()
 	h.ServeHTTP(rec, authedRequest(http.MethodGet, "/evolution/drafts/draft-1/accept", nil))
@@ -240,7 +240,7 @@ func TestEvolutionHandlerSkillRollbackNeedsAgentLoop(t *testing.T) {
 	}); err != nil {
 		t.Fatalf("SaveProfile: %v", err)
 	}
-	h := newEvolutionHandler(nil, cfg, testTasksToken)
+	h := newEvolutionHandler(nil, cfg, testTasksToken, nil)
 
 	rec := httptest.NewRecorder()
 	h.ServeHTTP(rec, authedRequest(http.MethodPost, "/evolution/skills/weather/rollback",
@@ -258,7 +258,7 @@ func TestEvolutionHandlerSkillLifecycleAndPruneNeedAgentLoop(t *testing.T) {
 	}); err != nil {
 		t.Fatalf("SaveProfile: %v", err)
 	}
-	h := newEvolutionHandler(nil, cfg, testTasksToken)
+	h := newEvolutionHandler(nil, cfg, testTasksToken, nil)
 
 	for _, action := range []string{"archive", "restore"} {
 		rec := httptest.NewRecorder()
@@ -284,7 +284,7 @@ func TestEvolutionHandlerSkillLifecycleAndPruneNeedAgentLoop(t *testing.T) {
 
 func TestEvolutionHandlerFeedback(t *testing.T) {
 	cfg, _ := testEvolutionConfig(t)
-	h := newEvolutionHandler(nil, cfg, testTasksToken)
+	h := newEvolutionHandler(nil, cfg, testTasksToken, nil)
 
 	// Mutation endpoint — 503 without the agent loop.
 	rec := httptest.NewRecorder()
@@ -297,7 +297,7 @@ func TestEvolutionHandlerFeedback(t *testing.T) {
 
 func TestEvolutionHandlerSkillActionMethodNotAllowed(t *testing.T) {
 	cfg, _ := testEvolutionConfig(t)
-	h := newEvolutionHandler(nil, cfg, testTasksToken)
+	h := newEvolutionHandler(nil, cfg, testTasksToken, nil)
 
 	rec := httptest.NewRecorder()
 	h.ServeHTTP(rec, authedRequest(http.MethodGet, "/evolution/skills/weather/rollback", nil))

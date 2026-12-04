@@ -95,6 +95,14 @@ type PeerScore struct {
 	OpStats     map[string]OpStat `json:"op_stats,omitempty"`
 	Outcomes    []PeerOutcome     `json:"outcomes,omitempty"`
 
+	// Attested counts endorsement-sourced successes seeded by signed
+	// attestations (Track 166). Capped at attestedSuccessCap — receipts
+	// warm a score but can never outrank observed call history.
+	Attested int `json:"attested,omitempty"`
+	// Source is "attested" while the score's only evidence is
+	// attestation-seeded; observed records clear it.
+	Source string `json:"source,omitempty"`
+
 	// halfLife is the read-time decay window stamped by the store from
 	// mesh.score_half_life. Counters are stored raw; Score() evaluates the
 	// decayed view. A zero halfLife disables decay.
@@ -162,6 +170,8 @@ type peerScoreRecord struct {
 	LastError   string            `json:"last_error,omitempty"`
 	OpStats     map[string]OpStat `json:"op_stats,omitempty"`
 	Outcomes    []PeerOutcome     `json:"outcomes,omitempty"`
+	Attested    int               `json:"attested,omitempty"`
+	Source      string            `json:"source,omitempty"`
 }
 
 // PeerScoreStore persists a bounded history of call quality per peer.
@@ -242,6 +252,8 @@ func (s *PeerScoreStore) Load() error {
 			LastError:   rec.LastError,
 			OpStats:     rec.OpStats,
 			Outcomes:    rec.Outcomes,
+			Attested:    rec.Attested,
+			Source:      rec.Source,
 			halfLife:    s.halfLife,
 		}
 	}
@@ -279,6 +291,8 @@ func (s *PeerScoreStore) Save() error {
 			LastError:   sc.LastError,
 			OpStats:     sc.OpStats,
 			Outcomes:    sc.Outcomes,
+			Attested:    sc.Attested,
+			Source:      sc.Source,
 		})
 	}
 	s.mu.RUnlock()
@@ -475,6 +489,42 @@ func (s *PeerScoreStore) Record(
 		sc.OpStats[op] = st
 	}
 
+	s.mu.Unlock()
+	s.scheduleSave()
+}
+
+// attestedSuccessCap bounds endorsement-seeded evidence per peer:
+// receipts warm a score but can never outrank observed call history.
+const attestedSuccessCap = 3
+
+// SeedAttested records one endorsement-sourced success for pid, stamped
+// with the receipt's issue time so the configured half-life decays it like
+// any other evidence. Capped at attestedSuccessCap; once observed records
+// exist the Source flag clears (the score is no longer attestation-only).
+func (s *PeerScoreStore) SeedAttested(pid peer.ID, issuedAt time.Time) {
+	s.mu.Lock()
+	sc, ok := s.scores[pid]
+	if !ok {
+		sc = &PeerScore{PeerID: pid.String()}
+		s.scores[pid] = sc
+	}
+	sc.halfLife = s.halfLife
+	if sc.Attested >= attestedSuccessCap {
+		s.mu.Unlock()
+		return
+	}
+	sc.Attested++
+	sc.Successes++
+	if sc.Successes+sc.Failures == sc.Attested {
+		sc.Source = "attested"
+	} else {
+		sc.Source = ""
+	}
+	if !issuedAt.IsZero() {
+		sc.LastSeen = issuedAt.UTC()
+	} else {
+		sc.LastSeen = time.Now().UTC()
+	}
 	s.mu.Unlock()
 	s.scheduleSave()
 }

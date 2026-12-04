@@ -172,7 +172,7 @@ func newDraftShowCommand() *cobra.Command {
 
 func newDraftAcceptCommand() *cobra.Command {
 	var sel workspaceSelection
-	var force bool
+	var force, attest bool
 	cmd := &cobra.Command{
 		Use:   "accept <draft-id>",
 		Short: "Apply a draft to the workspace skills (daemon required)",
@@ -197,7 +197,9 @@ func newDraftAcceptCommand() *cobra.Command {
 					return
 				}
 			}
-			body, _ := json.Marshal(map[string]any{"workspace": workspace, "force": force})
+			body, _ := json.Marshal(map[string]any{
+				"workspace": workspace, "force": force, "attest": attest,
+			})
 			respBody, status, err := internal.DaemonRequest(
 				http.MethodPost, "/evolution/drafts/"+url.PathEscape(args[0])+"/accept", body, 5*time.Minute)
 			if err != nil {
@@ -209,17 +211,26 @@ func newDraftAcceptCommand() *cobra.Command {
 				return
 			}
 			var resp struct {
-				Draft rhevo.SkillDraft `json:"draft"`
+				Draft          rhevo.SkillDraft `json:"draft"`
+				AttestationID  string           `json:"attestation_id"`
+				AttestationErr string           `json:"attestation_error"`
 			}
 			if err := json.Unmarshal(respBody, &resp); err != nil {
 				fmt.Fprintf(w, "error: %v\n", err)
 				return
 			}
 			fmt.Fprintf(w, "Draft %s → %s (skill %s)\n", resp.Draft.ID, resp.Draft.Status, resp.Draft.TargetSkillName)
+			if resp.AttestationID != "" {
+				fmt.Fprintf(w, "Review attestation: %s\n", resp.AttestationID)
+			} else if resp.AttestationErr != "" {
+				fmt.Fprintf(w, "Warning: attestation not minted: %s\n", resp.AttestationErr)
+			}
 		},
 	}
 	sel.register(cmd)
 	cmd.Flags().BoolVar(&force, "force", false, "accept a quarantined draft despite scan findings (logged)")
+	cmd.Flags().BoolVar(&attest, "attest", false,
+		"mint a review attestation bound to the draft and link it in .evolution-origin.json")
 	return cmd
 }
 

@@ -30,6 +30,7 @@ import (
 	"github.com/stpinkie/rhizome/pkg/rhizome/agentmanifest"
 	"github.com/stpinkie/rhizome/pkg/rhizome/agentrpc"
 	"github.com/stpinkie/rhizome/pkg/rhizome/agenttask"
+	"github.com/stpinkie/rhizome/pkg/rhizome/attest"
 	"github.com/stpinkie/rhizome/pkg/rhizome/blob"
 	"github.com/stpinkie/rhizome/pkg/rhizome/econ"
 	"github.com/stpinkie/rhizome/pkg/rhizome/identity"
@@ -94,6 +95,11 @@ type Capability struct {
 	// broadcast to every connected peer); the outer signature authenticates
 	// them as issued by PeerID.
 	ModuleAdverts map[string]json.RawMessage `json:"module_adverts,omitempty"`
+	// Attestations carries signed attestation receipts issued by this node
+	// (or relayed receipts it vouches storing). Each is independently
+	// signed; receivers verify against the issuer key and only persist
+	// receipts arriving from trusted peers. Emit-when-set.
+	Attestations []attest.Attestation `json:"attestations,omitempty"`
 	// Economy advertises the node's paired-settlement terms ({unit,
 	// price_sheet, payout?, accepts[]}) when mesh.economy is enabled. Emit-
 	// when-set with the same wire-compat posture as Role/ModuleAdverts:
@@ -236,7 +242,11 @@ type Mesh struct {
 	// manifestRevocationSource supplies local revocation tombstones to
 	// embed in capability announces (e.g. the synced agents/ directory).
 	manifestRevocationSource func() []agentmanifest.Revocation
-	manifestMu               sync.RWMutex
+	// attestStore is the bounded local receipt trail (agents/attestations/);
+	// its contents embed into capability announces and inbound receipts
+	// from trusted peers ingest into it.
+	attestStore *attest.Store
+	manifestMu  sync.RWMutex
 	// manifestInvokeMu serializes source/sink invocation: localCapability runs
 	// concurrently (announce loop, caps stream handler) and sinks are not
 	// required to be goroutine-safe — the gateway sink writes manifest files.
@@ -1351,6 +1361,17 @@ func (m *Mesh) localCapability() Capability {
 		}
 	}
 
+	// Embed local attestation receipts (bounded by mesh.attest_max). Receipts
+	// are self-signed; peers re-verify against the issuer key on receipt.
+	m.manifestMu.RLock()
+	attestStore := m.attestStore
+	m.manifestMu.RUnlock()
+	if attestStore != nil {
+		if receipts, err := attestStore.All(); err == nil && len(receipts) > 0 {
+			c.Attestations = receipts
+		}
+	}
+
 	// Paired-settlement terms — emitted only when mesh.economy is enabled
 	// (emit-when-set; see the Capability.Economy comment). Also mirrored
 	// into the pair bundle at mint time via the pair manager's provider.
@@ -1402,6 +1423,7 @@ func (m *Mesh) verifyCapability(from peer.ID, c *Capability) error {
 		m.ingestRevocations(from, c.AgentRevocations)
 		c.AgentManifests = m.filterAgentManifests(from, c.AgentManifests)
 		c.ModuleAdverts = m.filterModuleAdverts(from, c.ModuleAdverts)
+		m.ingestAttestations(from, c.Attestations)
 		return nil
 	}
 
@@ -1436,7 +1458,80 @@ func (m *Mesh) verifyCapability(from peer.ID, c *Capability) error {
 	m.ingestRevocations(from, c.AgentRevocations)
 	c.AgentManifests = m.filterAgentManifests(from, c.AgentManifests)
 	c.ModuleAdverts = m.filterModuleAdverts(from, c.ModuleAdverts)
+	m.ingestAttestations(from, c.Attestations)
 	return nil
+}
+
+// ingestAttestations persists attestation receipts embedded in a capability
+// announce. Receipts are only accepted from trusted peers; each receipt is
+// independently verified against its issuer's key (resolved via the
+// peerstore — typically the announce sender itself). Failures drop with an
+// audit line; they never reject the capability.
+func (m *Mesh) ingestAttestations(from peer.ID, batch []attest.Attestation) {
+	if len(batch) == 0 {
+		return
+	}
+	store := m.AttestStore()
+	if store == nil || !m.isTrusted(from) {
+		if len(batch) > 0 {
+			m.auditMesh(from, "attest", "", "", "dropped", time.Now(),
+				"attestations from untrusted peer or attest disabled")
+		}
+		return
+	}
+	var accepted []attest.Attestation
+	for _, a := range batch {
+		if !a.Kind.Valid() || a.Expired(time.Now().UTC()) {
+			continue
+		}
+		pub, ok := m.attestIssuerKey(a.IssuerPeer)
+		if !ok {
+			m.auditMesh(from, "attest", "", a.ID, "dropped", time.Now(),
+				"unknown issuer key")
+			continue
+		}
+		if err := a.Verify(pub); err != nil {
+			m.auditMesh(from, "attest", "", a.ID, "dropped", time.Now(), err.Error())
+			continue
+		}
+		accepted = append(accepted, a)
+	}
+	if err := store.AppendAll(accepted); err != nil {
+		m.auditMesh(from, "attest", "", "", "error", time.Now(), err.Error())
+	}
+	// Track 166: endorsement receipts seed peer scores — capped, flagged
+	// source:attested, decayed by the existing half-life. The subject must
+	// resolve to a manifest we hold so the endorsed peer is identifiable.
+	for _, a := range accepted {
+		if a.Kind != attest.KindEndorsement {
+			continue
+		}
+		if pid, ok := m.peerForManifestFingerprint(a.Subject); ok && m.scoreStore != nil {
+			m.scoreStore.SeedAttested(pid, a.IssuedAt)
+		}
+	}
+}
+
+// peerForManifestFingerprint resolves a "sha256:" manifest fingerprint to
+// the peer that advertised it.
+func (m *Mesh) peerForManifestFingerprint(fp string) (peer.ID, bool) {
+	for _, mf := range m.ReceivedAgentManifests() {
+		if mf.Fingerprint() == fp {
+			if pid, err := peer.Decode(mf.PeerID); err == nil {
+				return pid, true
+			}
+		}
+	}
+	return "", false
+}
+
+// attestIssuerKey resolves the Ed25519 public key for an attestation
+// issuer through the peerstore — typically the announce sender itself.
+func (m *Mesh) attestIssuerKey(issuer string) (ed25519.PublicKey, bool) {
+	if issuer == "" {
+		return nil, false
+	}
+	return m.PeerManifestKey(issuer)
 }
 
 // manifestLifecycleKey scopes revocation/stale-revision tracking to one
@@ -1623,6 +1718,56 @@ func (m *Mesh) SetManifestRevocationSource(fn func() []agentmanifest.Revocation)
 	m.manifestMu.Lock()
 	defer m.manifestMu.Unlock()
 	m.manifestRevocationSource = fn
+}
+
+// SetAttestStore installs the bounded attestation receipt trail. Its
+// contents embed into capability announces; inbound receipts from trusted
+// peers ingest into it. Passing nil disables attestations entirely.
+func (m *Mesh) SetAttestStore(store *attest.Store) {
+	m.manifestMu.Lock()
+	defer m.manifestMu.Unlock()
+	m.attestStore = store
+}
+
+// AttestStore returns the installed receipt trail, or nil.
+func (m *Mesh) AttestStore() *attest.Store {
+	m.manifestMu.RLock()
+	defer m.manifestMu.RUnlock()
+	return m.attestStore
+}
+
+// IssueAttestation signs a with this node's identity, stamps the id, and
+// appends it to the receipt trail. Returns the signed receipt.
+func (m *Mesh) IssueAttestation(a *attest.Attestation) (*attest.Attestation, error) {
+	store := m.AttestStore()
+	if store == nil {
+		return nil, fmt.Errorf("attestations not configured")
+	}
+	if err := a.Sign(m.PeerIDString(), m.id.PrivateKey); err != nil {
+		return nil, err
+	}
+	if err := store.Append(a); err != nil {
+		return nil, err
+	}
+	return a, nil
+}
+
+// Attestations returns the local receipt trail (oldest first).
+func (m *Mesh) Attestations() ([]attest.Attestation, error) {
+	store := m.AttestStore()
+	if store == nil {
+		return nil, fmt.Errorf("attestations not configured")
+	}
+	return store.All()
+}
+
+// Attestation returns one local receipt by id.
+func (m *Mesh) Attestation(id string) (*attest.Attestation, error) {
+	store := m.AttestStore()
+	if store == nil {
+		return nil, fmt.Errorf("attestations not configured")
+	}
+	return store.Get(id)
 }
 
 // SetModuleAdvertProvider sets the function that supplies per-module

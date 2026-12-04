@@ -1,18 +1,24 @@
 package gateway
 
 import (
+	"crypto/sha256"
 	"crypto/subtle"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"net/http"
+	"path/filepath"
 	"strconv"
 	"strings"
 
 	"github.com/stpinkie/rhizome/pkg/agent"
 	"github.com/stpinkie/rhizome/pkg/config"
 	"github.com/stpinkie/rhizome/pkg/evolution"
+	"github.com/stpinkie/rhizome/pkg/rhizome/attest"
+	"github.com/stpinkie/rhizome/pkg/rhizome/mesh"
+	"github.com/stpinkie/rhizome/pkg/skills"
 )
 
 // evolutionHandler exposes the agent self-evolution subsystem on the
@@ -25,7 +31,7 @@ import (
 //	POST /evolution/run                          {workspace|agent|all, dry_run}
 //	POST /evolution/prune                        {workspace|agent|all, dry_run}
 //	POST /evolution/feedback                     {workspace|agent, signal, record_id|session_key, reason?}
-//	POST /evolution/drafts/<id>/accept           {workspace?, force?}
+//	POST /evolution/drafts/<id>/accept           {workspace?, force?, attest?}
 //	POST /evolution/drafts/<id>/reject           {workspace?, reason?}
 //	POST /evolution/skills/<name>/rollback       {workspace?, to?, dry_run?}
 //	POST /evolution/skills/<name>/archive        {workspace?}
@@ -37,10 +43,16 @@ type evolutionHandler struct {
 	agentLoop *agent.AgentLoop
 	cfg       *config.Config
 	authToken string
+	mesh      *mesh.Mesh
 }
 
-func newEvolutionHandler(agentLoop *agent.AgentLoop, cfg *config.Config, authToken string) http.Handler {
-	return &evolutionHandler{agentLoop: agentLoop, cfg: cfg, authToken: authToken}
+func newEvolutionHandler(
+	agentLoop *agent.AgentLoop,
+	cfg *config.Config,
+	authToken string,
+	meshInst *mesh.Mesh,
+) http.Handler {
+	return &evolutionHandler{agentLoop: agentLoop, cfg: cfg, authToken: authToken, mesh: meshInst}
 }
 
 func (h *evolutionHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
@@ -460,6 +472,7 @@ func (h *evolutionHandler) handleDraftAction(w http.ResponseWriter, r *http.Requ
 		Workspace string `json:"workspace"`
 		Force     bool   `json:"force"`
 		Reason    string `json:"reason"`
+		Attest    bool   `json:"attest"`
 	}
 	_ = json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<20)).Decode(&req)
 
@@ -484,7 +497,72 @@ func (h *evolutionHandler) handleDraftAction(w http.ResponseWriter, r *http.Requ
 		writeJSON(w, status, map[string]string{"error": err.Error()})
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"draft": draft})
+
+	resp := map[string]any{"draft": draft}
+	// --attest: mint a review receipt bound to the draft fingerprint and
+	// link it into .evolution-origin.json. The draft is already applied at
+	// this point, so an attest failure degrades to the v0.18.0 self-claim
+	// provenance and is reported, never rolled back.
+	if action == "accept" && req.Attest {
+		attID, attErr := h.attestDraftAccept(workspace, draft)
+		if attErr != nil {
+			resp["attestation_error"] = attErr.Error()
+		} else {
+			resp["attestation_id"] = attID
+		}
+	}
+	writeJSON(w, http.StatusOK, resp)
+}
+
+// attestDraftAccept mints a review attestation bound to the accepted
+// draft's fingerprint and writes review_attestation_id into the skill's
+// .evolution-origin.json marker.
+func (h *evolutionHandler) attestDraftAccept(
+	workspace string,
+	draft evolution.SkillDraft,
+) (string, error) {
+	if h.mesh == nil || h.mesh.AttestStore() == nil {
+		return "", fmt.Errorf("attestations not configured")
+	}
+	fp := draftFingerprint(draft)
+	a := &attest.Attestation{
+		Kind:    attest.KindReview,
+		Subject: fp,
+		Payload: attest.MarshalPayload(map[string]any{
+			"draft_id":  draft.ID,
+			"skill":     draft.TargetSkillName,
+			"workspace": draft.WorkspaceID,
+		}),
+	}
+	signed, err := h.mesh.IssueAttestation(a)
+	if err != nil {
+		return "", err
+	}
+
+	skillDir := filepath.Join(workspace, "skills", draft.TargetSkillName)
+	meta, err := skills.ReadEvolutionOrigin(skillDir)
+	if err != nil {
+		return signed.ID, fmt.Errorf("attestation minted but origin marker unreadable: %w", err)
+	}
+	meta.ReviewAttestationID = signed.ID
+	if err := skills.WriteEvolutionOrigin(skillDir, meta); err != nil {
+		return signed.ID, fmt.Errorf("attestation minted but origin marker update failed: %w", err)
+	}
+	return signed.ID, nil
+}
+
+// draftFingerprint is the stable "sha256:" subject an attestation binds
+// to: the draft id plus its applied content identity.
+func draftFingerprint(d evolution.SkillDraft) string {
+	applied := int64(0)
+	if d.AppliedAt != nil {
+		applied = d.AppliedAt.UnixMilli()
+	}
+	sum := sha256.Sum256([]byte(strings.Join([]string{
+		d.ID, d.TargetSkillName, d.BodyOrPatch,
+		fmt.Sprintf("%d", applied),
+	}, "|")))
+	return "sha256:" + hex.EncodeToString(sum[:16])
 }
 
 // handleSkillAction executes POST /evolution/skills/<name>/<action> —

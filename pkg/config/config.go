@@ -130,7 +130,11 @@ type MeshConfig struct {
 	// manifest as live; manifests re-announce on each capability emit, so
 	// the TTL bounds issuer silence rather than liveness. 0 disables
 	// expiry (non-expiring manifests). Defaults to 24h.
-	ManifestTTL          time.Duration `json:"manifest_ttl,omitempty"`
+	ManifestTTL time.Duration `json:"manifest_ttl,omitempty"`
+	// AttestMax bounds the attestation receipt trail
+	// (agents/attestations/attestations.jsonl): expired receipts evict
+	// first, then oldest. 0 means unbounded. Defaults to 512.
+	AttestMax            int           `json:"attest_max,omitempty"`
 	DHTEnabled           bool          `json:"dht_enabled,omitempty"`
 	DHTServer            bool          `json:"dht_server,omitempty"`
 	DHTRendezvous        string        `json:"dht_rendezvous,omitempty"`

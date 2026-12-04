@@ -663,6 +663,7 @@ func DefaultMeshConfig() MeshConfig {
 		AdvertiseSkills:      false,
 		AdvertiseClaims:      true,
 		ManifestTTL:          24 * time.Hour,
+		AttestMax:            512,
 		DHTEnabled:           true,
 		DHTServer:            false,
 		DHTRendezvous:        "/rhizome/network/1.0.0",

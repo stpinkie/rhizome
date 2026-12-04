@@ -33,6 +33,10 @@ type EvolutionOriginMeta struct {
 	SourcePatternID string `json:"source_pattern_id"`
 	AppliedAt       int64  `json:"applied_at"`
 	Review          string `json:"review"`
+	// ReviewAttestationID links a `draft accept --attest` review receipt
+	// (pkg/rhizome/attest) so a pulled evolved skill's "human reviewed"
+	// claim verifies against the issuer's key. Empty on unattested accepts.
+	ReviewAttestationID string `json:"review_attestation_id,omitempty"`
 }
 
 // WriteEvolutionOrigin records evolution provenance for an applied skill

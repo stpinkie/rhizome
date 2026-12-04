@@ -30,6 +30,7 @@ func NewNetworkCommand() *cobra.Command {
 		NewEconomyCommand(),
 		NewSessionCommand(),
 		NewManifestCommand(),
+		NewAttestCommand(),
 	)
 
 	return cmd
