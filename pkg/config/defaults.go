@@ -661,6 +661,8 @@ func DefaultMeshConfig() MeshConfig {
 		BootstrapPeers:       []string{},
 		AdvertiseModels:      false,
 		AdvertiseSkills:      false,
+		AdvertiseClaims:      true,
+		ManifestTTL:          24 * time.Hour,
 		DHTEnabled:           true,
 		DHTServer:            false,
 		DHTRendezvous:        "/rhizome/network/1.0.0",

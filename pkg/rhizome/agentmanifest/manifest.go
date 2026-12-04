@@ -38,6 +38,25 @@ type Manifest struct {
 	// advertise that evolution produced skills without enumerating them.
 	// Nil when the agent has none (emit-when-set).
 	EvolvedSkills *EvolvedSkillSummary `json:"evolved_skills,omitempty"`
+	// Claims is an emit-when-set map of posture assertions signed with the
+	// manifest. v1 reserved keys: "tools" (comma-separated registered tool
+	// names), "sandbox" (none|subprocess|sandbox-exec), "evolution"
+	// (off|observe|draft|apply), "policy_digest" (sha256 of the node's
+	// dispatch policy). Unknown keys pass through for forward
+	// compatibility — receivers MUST NOT reject manifests carrying them.
+	// Claims are issuer assertions: a receiver verifies authenticity,
+	// not truth; claim trust derives from peer trust.
+	Claims map[string]string `json:"claims,omitempty"`
+	// Revision is the issuer's monotonic per-agent manifest revision (0 on
+	// manifests issued without lifecycle tracking — wire-compatible with
+	// pre-lifecycle builds).
+	Revision uint64 `json:"revision,omitempty"`
+	// ExpiresAt bounds how long receivers treat the manifest as live.
+	// Absent means non-expiring (wire compatibility with old builds).
+	ExpiresAt *time.Time `json:"expires_at,omitempty"`
+	// Supersedes carries the Fingerprint() of the manifest revision this
+	// issuance replaces, when the issuer re-issues after a content change.
+	Supersedes string `json:"supersedes,omitempty"`
 	// PeerID is the issuing node's libp2p peer id.
 	PeerID string `json:"peer_id"`
 	// IssuedAt is when the manifest was issued.
@@ -79,6 +98,7 @@ type Input struct {
 	Models        []string
 	Skills        []string
 	EvolvedSkills *EvolvedSkillSummary
+	Claims        map[string]string
 }
 
 // agentIDPattern bounds manifest file names.
@@ -175,15 +195,20 @@ func (m *Manifest) SaveTo(dir string) error {
 	return nil
 }
 
-// LoadAll reads every *.manifest.json under dir, skipping invalid files.
+// LoadAll reads every *.manifest.json under dir, skipping invalid files,
+// revocation tombstones (*.revoked.json), and dead manifests (expired or
+// retired by a tombstone in the same directory).
 func LoadAll(dir string) []Manifest {
 	entries, err := os.ReadDir(dir)
 	if err != nil {
 		return nil
 	}
+	revocations := LoadRevocations(dir)
+	now := time.Now()
 	var out []Manifest
 	for _, e := range entries {
-		if e.IsDir() || filepath.Ext(e.Name()) != ".json" {
+		if e.IsDir() || filepath.Ext(e.Name()) != ".json" ||
+			strings.HasSuffix(e.Name(), ".revoked.json") {
 			continue
 		}
 		//nolint:gosec // G304: entry names come from ReadDir over the agents dir, filtered to .json.
@@ -193,6 +218,9 @@ func LoadAll(dir string) []Manifest {
 		}
 		var m Manifest
 		if err := json.Unmarshal(data, &m); err != nil {
+			continue
+		}
+		if deadManifest(m, revocations, now) {
 			continue
 		}
 		out = append(out, m)

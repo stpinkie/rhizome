@@ -72,6 +72,11 @@ type Capability struct {
 	// signed by the issuing node's Ed25519 identity. The outer capability
 	// signature covers them; each is also independently verified on receipt.
 	AgentManifests []agentmanifest.Manifest `json:"agent_manifests,omitempty"`
+	// AgentRevocations carries signed revocation tombstones for agent
+	// manifests, emitted alongside the manifests they retire. Emit-when-set
+	// with the same wire-compat posture as AgentManifests: receivers drop
+	// manifests at or below a tombstone's revision.
+	AgentRevocations []agentmanifest.Revocation `json:"agent_revocations,omitempty"`
 	// Role is the node's mesh participation tier ("worker" when set; absent
 	// means "full"). It is emitted only for non-default roles: the signature
 	// covers the re-marshaled manifest, so unconditionally adding a new field
@@ -225,11 +230,24 @@ type Mesh struct {
 	// persists each signed manifest (e.g. into the synced workspace).
 	manifestSource func() []agentmanifest.Input
 	manifestSink   func(agentmanifest.Manifest)
-	manifestMu     sync.RWMutex
+	// manifestRevisionStore, when set, stamps lifecycle fields
+	// (revision/supersedes/expires_at) on issued manifests.
+	manifestRevisionStore *agentmanifest.RevisionStore
+	// manifestRevocationSource supplies local revocation tombstones to
+	// embed in capability announces (e.g. the synced agents/ directory).
+	manifestRevocationSource func() []agentmanifest.Revocation
+	manifestMu               sync.RWMutex
 	// manifestInvokeMu serializes source/sink invocation: localCapability runs
 	// concurrently (announce loop, caps stream handler) and sinks are not
 	// required to be goroutine-safe — the gateway sink writes manifest files.
 	manifestInvokeMu sync.Mutex
+
+	// agentRevocations records tombstones learned from peers' capability
+	// announces, keyed "<peer>|<agent>"; manifestSeenRev tracks the highest
+	// accepted manifest revision per key for stale-revision drops.
+	agentRevocations    map[string]agentmanifest.Revocation
+	manifestSeenRev     map[string]uint64
+	manifestLifecycleMu sync.Mutex
 
 	// moduleAdvertProvider supplies per-module advert JSON for the signed
 	// capability manifest (the daemon wires the modules.Manager reader).
@@ -327,19 +345,21 @@ func NewMesh(
 		cfg.Economy.Enabled = false
 	}
 	m := &Mesh{
-		node:            node,
-		syncer:          syncer,
-		id:              id,
-		cfg:             cfg,
-		host:            node.Host(),
-		caps:            make(map[peer.ID]Capability),
-		trust:           make(map[peer.ID]bool),
-		runFunc:         runFunc,
-		stop:            make(chan struct{}),
-		replay:          newReplayGuard(cfg.RequestMaxSkew),
-		econSent:        make(map[string]econSentRecord),
-		settleDrive:     make(map[string]bool),
-		overdueNotified: make(map[string]time.Time),
+		node:             node,
+		syncer:           syncer,
+		id:               id,
+		cfg:              cfg,
+		host:             node.Host(),
+		caps:             make(map[peer.ID]Capability),
+		agentRevocations: make(map[string]agentmanifest.Revocation),
+		manifestSeenRev:  make(map[string]uint64),
+		trust:            make(map[peer.ID]bool),
+		runFunc:          runFunc,
+		stop:             make(chan struct{}),
+		replay:           newReplayGuard(cfg.RequestMaxSkew),
+		econSent:         make(map[string]econSentRecord),
+		settleDrive:      make(map[string]bool),
+		overdueNotified:  make(map[string]time.Time),
 	}
 	if economyBuild {
 		m.inflight = econ.OpenInflightJournal(econ.InflightJournalPath(config.GetHome()))
@@ -1257,9 +1277,13 @@ func (m *Mesh) localCapability() Capability {
 	}
 
 	// Sign and embed per-agent identity manifests. Model/skill fields inside
-	// a manifest honor the same advertise flags as the capability itself.
+	// a manifest honor the same advertise flags as the capability itself;
+	// claims honor mesh.advertise_claims, and lifecycle fields
+	// (revision/supersedes/expires_at) are stamped when a revision store is
+	// installed.
 	m.manifestMu.RLock()
 	manifestSource, manifestSink := m.manifestSource, m.manifestSink
+	revisionStore, revocationSource := m.manifestRevisionStore, m.manifestRevocationSource
 	m.manifestMu.RUnlock()
 	if manifestSource != nil {
 		m.manifestInvokeMu.Lock()
@@ -1272,11 +1296,31 @@ func (m *Mesh) localCapability() Capability {
 				mf.Skills = in.Skills
 				mf.EvolvedSkills = in.EvolvedSkills
 			}
+			if m.cfg.AdvertiseClaims {
+				mf.Claims = in.Claims
+			}
+			var decision agentmanifest.RevisionDecision
+			lifecycle := false
+			if revisionStore != nil {
+				now := time.Now().UTC()
+				mf.IssuedAt = now
+				if m.cfg.ManifestTTL > 0 {
+					expires := now.Add(m.cfg.ManifestTTL)
+					mf.ExpiresAt = &expires
+				}
+				decision = revisionStore.Decide(mf.AgentID, mf.ContentFingerprint())
+				mf.Revision = decision.Revision
+				mf.Supersedes = decision.Supersedes
+				lifecycle = true
+			}
 			if !agentmanifest.ValidAgentID(mf.AgentID) {
 				continue
 			}
 			if err := mf.Sign(m.node.PeerID(), m.id.PrivateKey); err != nil {
 				continue
+			}
+			if lifecycle {
+				revisionStore.Commit(mf.AgentID, decision, mf.Fingerprint())
 			}
 			c.AgentManifests = append(c.AgentManifests, mf)
 			if manifestSink != nil {
@@ -1284,6 +1328,14 @@ func (m *Mesh) localCapability() Capability {
 			}
 		}
 		m.manifestInvokeMu.Unlock()
+	}
+
+	// Embed revocation tombstones so receivers can retire manifests this
+	// node has revoked (Track 161). Emit-when-set like the manifests.
+	if revocationSource != nil {
+		if revocations := revocationSource(); len(revocations) > 0 {
+			c.AgentRevocations = revocations
+		}
 	}
 
 	// Serving modules contribute capability adverts — module-authored JSON
@@ -1347,6 +1399,7 @@ func (m *Mesh) verifyCapability(from peer.ID, c *Capability) error {
 		if m.cfg.RequireSignedCaps {
 			return fmt.Errorf("unsigned capability manifest from peer %s", from)
 		}
+		m.ingestRevocations(from, c.AgentRevocations)
 		c.AgentManifests = m.filterAgentManifests(from, c.AgentManifests)
 		c.ModuleAdverts = m.filterModuleAdverts(from, c.ModuleAdverts)
 		return nil
@@ -1379,9 +1432,46 @@ func (m *Mesh) verifyCapability(from peer.ID, c *Capability) error {
 	// Each embedded agent manifest is independently signed; verify against the
 	// sender's key and drop forgeries rather than rejecting the whole manifest.
 	// Runs after the outer signature check since it covers the manifest list.
+	// Revocations ingest first so tombstones in the same announce apply.
+	m.ingestRevocations(from, c.AgentRevocations)
 	c.AgentManifests = m.filterAgentManifests(from, c.AgentManifests)
 	c.ModuleAdverts = m.filterModuleAdverts(from, c.ModuleAdverts)
 	return nil
+}
+
+// manifestLifecycleKey scopes revocation/stale-revision tracking to one
+// issuer's view of one agent.
+func manifestLifecycleKey(peerID, agentID string) string {
+	return peerID + "|" + agentID
+}
+
+// ingestRevocations records authentic revocation tombstones announced by a
+// peer. Each tombstone carries its own signature, so ingest does not depend
+// on the capability's signed/unsigned posture — only on the sender's key.
+func (m *Mesh) ingestRevocations(from peer.ID, revocations []agentmanifest.Revocation) {
+	if len(revocations) == 0 {
+		return
+	}
+	pub := m.host.Peerstore().PubKey(from)
+	if pub == nil {
+		return
+	}
+	raw, err := pub.Raw()
+	if err != nil || len(raw) != ed25519.PublicKeySize {
+		return
+	}
+	for i := range revocations {
+		r := revocations[i]
+		if r.PeerID != from.String() || r.Verify(ed25519.PublicKey(raw)) != nil {
+			continue
+		}
+		key := manifestLifecycleKey(from.String(), r.AgentID)
+		m.manifestLifecycleMu.Lock()
+		if existing, ok := m.agentRevocations[key]; !ok || r.Revision >= existing.Revision {
+			m.agentRevocations[key] = r
+		}
+		m.manifestLifecycleMu.Unlock()
+	}
 }
 
 // filterAgentManifests drops embedded agent manifests whose PeerID does not
@@ -1401,12 +1491,42 @@ func (m *Mesh) filterAgentManifests(from peer.ID, manifests []agentmanifest.Mani
 	}
 	valid := manifests[:0]
 	dropped := 0
+	expired, revoked, stale := 0, 0, 0
+	now := time.Now()
 	for i := range manifests {
 		mf := manifests[i]
 		if mf.PeerID != from.String() || mf.Verify(ed25519.PublicKey(raw)) != nil {
 			dropped++
 			continue
 		}
+		// Lifecycle enforcement (Track 161): expired manifests, manifests
+		// retired by an ingested tombstone, and manifests older than the
+		// highest revision already accepted from this issuer are dropped.
+		// Revision 0 (pre-lifecycle builds) skips the stale check but is
+		// still subject to expiry and revocation.
+		key := manifestLifecycleKey(from.String(), mf.AgentID)
+		if mf.ExpiresAt != nil && !mf.ExpiresAt.After(now) {
+			expired++
+			dropped++
+			continue
+		}
+		m.manifestLifecycleMu.Lock()
+		if tomb, ok := m.agentRevocations[key]; ok && tomb.Revision >= mf.Revision {
+			m.manifestLifecycleMu.Unlock()
+			revoked++
+			dropped++
+			continue
+		}
+		if mf.Revision > 0 && m.manifestSeenRev[key] > mf.Revision {
+			m.manifestLifecycleMu.Unlock()
+			stale++
+			dropped++
+			continue
+		}
+		if mf.Revision > m.manifestSeenRev[key] {
+			m.manifestSeenRev[key] = mf.Revision
+		}
+		m.manifestLifecycleMu.Unlock()
 		valid = append(valid, mf)
 	}
 	if dropped > 0 {
@@ -1414,6 +1534,9 @@ func (m *Mesh) filterAgentManifests(from peer.ID, manifests []agentmanifest.Mani
 			"stage":   "capability.agent_manifest",
 			"error":   fmt.Sprintf("dropped %d invalid agent manifest(s)", dropped),
 			"peer_id": from.String(),
+			"expired": expired,
+			"revoked": revoked,
+			"stale":   stale,
 		})
 	}
 	return valid
@@ -1481,6 +1604,25 @@ func (m *Mesh) SetManifestSink(fn func(agentmanifest.Manifest)) {
 	m.manifestMu.Lock()
 	defer m.manifestMu.Unlock()
 	m.manifestSink = fn
+}
+
+// SetManifestRevisionStore installs the lifecycle store that stamps
+// revision/supersedes/expires_at on issued manifests (Track 161). Passing
+// nil disables lifecycle fields — manifests keep the pre-lifecycle wire
+// shape (revision 0, no expiry).
+func (m *Mesh) SetManifestRevisionStore(store *agentmanifest.RevisionStore) {
+	m.manifestMu.Lock()
+	defer m.manifestMu.Unlock()
+	m.manifestRevisionStore = store
+}
+
+// SetManifestRevocationSource registers a function supplying local
+// revocation tombstones to embed in capability announces (e.g. the synced
+// agents/ directory's *.revoked.json files).
+func (m *Mesh) SetManifestRevocationSource(fn func() []agentmanifest.Revocation) {
+	m.manifestMu.Lock()
+	defer m.manifestMu.Unlock()
+	m.manifestRevocationSource = fn
 }
 
 // SetModuleAdvertProvider sets the function that supplies per-module

@@ -115,11 +115,22 @@ type MeshConfig struct {
 	// relay_service, and nat_service off for a smaller footprint. The role
 	// wins over those individual settings — ApplyRoleOverrides reports the
 	// contradictions so callers can warn at startup.
-	Role                 string        `json:"role,omitempty"`
-	TrustedPeers         []string      `json:"trusted_peers,omitempty"`
-	BootstrapPeers       []string      `json:"bootstrap_peers,omitempty"`
-	AdvertiseModels      bool          `json:"advertise_models,omitempty"`
-	AdvertiseSkills      bool          `json:"advertise_skills,omitempty"`
+	Role            string   `json:"role,omitempty"`
+	TrustedPeers    []string `json:"trusted_peers,omitempty"`
+	BootstrapPeers  []string `json:"bootstrap_peers,omitempty"`
+	AdvertiseModels bool     `json:"advertise_models,omitempty"`
+	AdvertiseSkills bool     `json:"advertise_skills,omitempty"`
+	// AdvertiseClaims gates the claims map embedded in per-agent identity
+	// manifests (posture assertions: tools/sandbox/evolution/policy_digest).
+	// Defaults to true — claims are the point of the manifest; the flag
+	// exists for minimal-footprint nodes. Not omitempty so an explicit
+	// false survives config write-back.
+	AdvertiseClaims bool `json:"advertise_claims"`
+	// ManifestTTL bounds how long a receiver treats an issued agent
+	// manifest as live; manifests re-announce on each capability emit, so
+	// the TTL bounds issuer silence rather than liveness. 0 disables
+	// expiry (non-expiring manifests). Defaults to 24h.
+	ManifestTTL          time.Duration `json:"manifest_ttl,omitempty"`
 	DHTEnabled           bool          `json:"dht_enabled,omitempty"`
 	DHTServer            bool          `json:"dht_server,omitempty"`
 	DHTRendezvous        string        `json:"dht_rendezvous,omitempty"`
@@ -413,6 +424,7 @@ func (m *MeshConfig) MarshalJSON() ([]byte, error) {
 		RequestMaxSkew       string `json:"request_max_skew,omitempty"`
 		BlobTTL              string `json:"blob_ttl,omitempty"`
 		ScoreHalfLife        string `json:"score_half_life,omitempty"`
+		ManifestTTL          string `json:"manifest_ttl,omitempty"`
 	}{
 		Alias:                (*Alias)(m),
 		RemoteTimeout:        m.RemoteTimeout.String(),
@@ -420,6 +432,7 @@ func (m *MeshConfig) MarshalJSON() ([]byte, error) {
 		RequestMaxSkew:       m.RequestMaxSkew.String(),
 		BlobTTL:              m.BlobTTL.String(),
 		ScoreHalfLife:        m.ScoreHalfLife.String(),
+		ManifestTTL:          m.ManifestTTL.String(),
 	})
 }
 
@@ -432,6 +445,7 @@ func (m *MeshConfig) UnmarshalJSON(data []byte) error {
 		RequestMaxSkew       string `json:"request_max_skew,omitempty"`
 		BlobTTL              string `json:"blob_ttl,omitempty"`
 		ScoreHalfLife        string `json:"score_half_life,omitempty"`
+		ManifestTTL          string `json:"manifest_ttl,omitempty"`
 	}{
 		Alias: (*Alias)(m),
 	}
@@ -472,6 +486,13 @@ func (m *MeshConfig) UnmarshalJSON(data []byte) error {
 			return err
 		}
 		m.ScoreHalfLife = d
+	}
+	if aux.ManifestTTL != "" {
+		d, err := time.ParseDuration(aux.ManifestTTL)
+		if err != nil {
+			return err
+		}
+		m.ManifestTTL = d
 	}
 	return nil
 }

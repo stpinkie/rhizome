@@ -272,12 +272,34 @@ func RunWithMesh(
 		// Per-agent identity manifests (AIEOS-style): signed by the node key,
 		// embedded into capability announcements, and persisted under
 		// <workspace>/agents/ so they sync to peers alongside other state.
+		// Revision counters live outside the synced workspace — manifests
+		// and tombstones sync, counters must not.
+		manifestDir := filepath.Join(cfg.WorkspacePath(), "agents")
+		revisionStore := agentmanifest.NewRevisionStore(
+			filepath.Join(config.GetHome(), "agent-manifest-revisions.json"))
 		rhizomeMesh.SetAgentManifestSource(func() []agentmanifest.Input {
 			registry := agentLoop.GetRegistry()
 			var out []agentmanifest.Input
+			// Revoked agents are not re-announced: the tombstone file is the
+			// durable record and receivers drop manifests at or below its
+			// revision. Removing the tombstone un-revokes on the next emit.
+			revocations := agentmanifest.LoadRevocations(manifestDir)
+			ourPeer := rhizomeMesh.PeerIDString()
 			for _, id := range registry.ListAgentIDs() {
 				inst, ok := registry.GetAgent(id)
 				if !ok || inst == nil {
+					continue
+				}
+				revoked := false
+				for i := range revocations {
+					r := &revocations[i]
+					if r.AgentID == id && r.PeerID == ourPeer &&
+						r.Revision >= revisionStore.Current(id) {
+						revoked = true
+						break
+					}
+				}
+				if revoked {
 					continue
 				}
 				in := agentmanifest.Input{
@@ -285,6 +307,7 @@ func RunWithMesh(
 					Name:    inst.Name,
 					Models:  append([]string{inst.Model}, inst.Fallbacks...),
 					Skills:  append([]string(nil), inst.SkillsFilter...),
+					Claims:  manifestClaims(cfg, inst),
 				}
 				// Evolved-skill summary: count + digest only — peers learn
 				// that evolution produced skills, never which ones.
@@ -300,7 +323,6 @@ func RunWithMesh(
 			}
 			return out
 		})
-		manifestDir := filepath.Join(cfg.WorkspacePath(), "agents")
 		rhizomeMesh.SetManifestSink(func(mf agentmanifest.Manifest) {
 			if err := mf.SaveTo(manifestDir); err != nil {
 				logger.WarnCF("mesh", "failed to persist agent manifest", map[string]any{
@@ -308,6 +330,10 @@ func RunWithMesh(
 					"error":    err.Error(),
 				})
 			}
+		})
+		rhizomeMesh.SetManifestRevisionStore(revisionStore)
+		rhizomeMesh.SetManifestRevocationSource(func() []agentmanifest.Revocation {
+			return agentmanifest.LoadRevocations(manifestDir)
 		})
 		// The media store lets the mesh register fetched attachments and
 		// resolve result artifacts for remote tasks.
