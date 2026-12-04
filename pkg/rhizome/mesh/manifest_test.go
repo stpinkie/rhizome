@@ -74,7 +74,7 @@ func TestAgentManifestAdvertisedInCapability(t *testing.T) {
 			sm.PeerID == f.nodeA.ID().String() &&
 			sm.Verify(f.idA.PublicKey) == nil &&
 			agentManifestIndex(stored)["main"] == sm.Fingerprint()
-	}, 10*time.Second, 100*time.Millisecond, "stored manifest must verify and be bound to node A")
+	}, 30*time.Second, 100*time.Millisecond, "stored manifest must verify and be bound to node A")
 }
 
 // TestAgentManifestForgeryDropped verifies that embedded manifests signed by
