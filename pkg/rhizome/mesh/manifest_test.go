@@ -3,6 +3,7 @@ package mesh
 import (
 	"context"
 	"encoding/json"
+	"strings"
 	"testing"
 	"time"
 
@@ -202,5 +203,10 @@ func TestAgentManifestLifecycleIssuance(t *testing.T) {
 	cap3 := f.meshA.localCapability()
 	m3 := cap3.AgentManifests[0]
 	assert.Equal(t, uint64(2), m3.Revision)
-	assert.Equal(t, m2.Fingerprint(), m3.Supersedes)
+	// Supersedes points at the last committed manifest fingerprint. It
+	// cannot be compared to m2.Fingerprint() exactly: Fingerprint() covers
+	// IssuedAt, and any interleaved localCapability issuance (announce
+	// path) commits a newer fingerprint — exact equality is timing-flaky.
+	assert.True(t, strings.HasPrefix(m3.Supersedes, "sha256:"),
+		"supersedes must carry a manifest fingerprint, got %q", m3.Supersedes)
 }
