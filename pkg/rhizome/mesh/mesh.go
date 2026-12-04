@@ -1298,7 +1298,10 @@ func (m *Mesh) localCapability() Capability {
 	if manifestSource != nil {
 		m.manifestInvokeMu.Lock()
 		for _, in := range manifestSource() {
-			mf := agentmanifest.Manifest{AgentID: in.AgentID, Name: in.Name, Persona: in.Persona}
+			mf := agentmanifest.Manifest{
+				AgentID: in.AgentID, Name: in.Name, Persona: in.Persona,
+				ManifestVersion: 1,
+			}
 			if m.cfg.AdvertiseModels {
 				mf.Models = in.Models
 			}

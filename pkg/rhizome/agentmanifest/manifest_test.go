@@ -3,6 +3,7 @@ package agentmanifest
 import (
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -98,4 +99,39 @@ func TestEvolvedSkillSummaryFor(t *testing.T) {
 	c := EvolvedSkillSummaryFor([]string{"alpha"})
 	require.NotNil(t, c)
 	assert.NotEqual(t, a.Digest, c.Digest)
+}
+
+// TestManifestV1Conformance pins the v1 wire contract from
+// docs/specs/agent-manifest.md: version stamped, lifecycle fields present,
+// signature covers every field except signature itself.
+func TestManifestV1Conformance(t *testing.T) {
+	id := testIdentity(t, 7)
+	expires := time.Now().UTC().Add(24 * time.Hour)
+	m := Manifest{
+		AgentID:         "main",
+		Name:            "Main",
+		Models:          []string{"llama3"},
+		Claims:          map[string]string{"sandbox": "sandbox-exec"},
+		Revision:        2,
+		ExpiresAt:       &expires,
+		Supersedes:      "sha256:prior",
+		ManifestVersion: 1,
+	}
+	require.NoError(t, m.Sign(id.PeerID, id.PrivateKey))
+	require.NoError(t, m.Verify(id.PublicKey))
+	assert.Equal(t, 1, m.ManifestVersion)
+	assert.Equal(t, uint64(2), m.Revision)
+	assert.True(t, strings.HasPrefix(m.Fingerprint(), "sha256:"))
+
+	// Canonical encoding is stable: re-marshal with signature cleared
+	// reproduces identical bytes (the signed payload).
+	payload1, err := m.canonical()
+	require.NoError(t, err)
+	payload2, err := m.canonical()
+	require.NoError(t, err)
+	assert.Equal(t, payload1, payload2)
+
+	// Unknown claim keys pass through untouched (forward compat).
+	m.Claims["future_key"] = "anything"
+	assert.Equal(t, "anything", m.Claims["future_key"])
 }

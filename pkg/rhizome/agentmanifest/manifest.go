@@ -57,6 +57,10 @@ type Manifest struct {
 	// Supersedes carries the Fingerprint() of the manifest revision this
 	// issuance replaces, when the issuer re-issues after a content change.
 	Supersedes string `json:"supersedes,omitempty"`
+	// ManifestVersion is the spec revision this document conforms to
+	// (docs/specs/agent-manifest.md). Emit-when-set: absent ≡ version 0
+	// (the pre-versioned wire shape). Currently always 1 on new issues.
+	ManifestVersion int `json:"manifest_version,omitempty"`
 	// PeerID is the issuing node's libp2p peer id.
 	PeerID string `json:"peer_id"`
 	// IssuedAt is when the manifest was issued.
