@@ -38,7 +38,8 @@ func currentModuleManager() *modules.Manager {
 //	GET  /modules/<id>               one module
 //	GET  /modules/<id>/logs?tail=N   stdout/stderr log tails
 //	POST /modules/<id>               {"action": install|uninstall|enable|
-//	                                 disable|start|stop|restart}
+//	                                  disable|start|stop|restart|update|
+//	                                  rollback, "version": "..."}
 //	PUT  /modules/<id>/fields        {"key": "value"} — non-secret fields
 //	PUT  /modules/<id>/secrets       {"key": "value"} — secret fields
 type moduleHandler struct {
@@ -168,6 +169,24 @@ func (h *moduleHandler) action(w http.ResponseWriter, r *http.Request, mgr *modu
 		err = mgr.Stop(id)
 	case "restart":
 		err = mgr.Restart(id)
+	case "update":
+		var res modules.UpdateResult
+		res, err = mgr.Update(r.Context(), id, body.Version)
+		if err == nil {
+			writeJSON(w, http.StatusOK, map[string]any{
+				"status": "ok", "action": body.Action, "result": res,
+			})
+			return
+		}
+	case "rollback":
+		var prev string
+		prev, err = mgr.Rollback(id)
+		if err == nil {
+			writeJSON(w, http.StatusOK, map[string]any{
+				"status": "ok", "action": body.Action, "rolled_back_to": prev,
+			})
+			return
+		}
 	default:
 		writeJSON(w, http.StatusBadRequest, map[string]string{
 			"error": "unknown action " + strconv.Quote(body.Action),
