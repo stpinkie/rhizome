@@ -39,7 +39,7 @@ func NewTaskCommand() *cobra.Command {
 	}
 
 	var submitMaxCost string
-	var submitAttaches []string
+	var submitAttaches, submitClaims []string
 	submitCmd := &cobra.Command{
 		Use:   "submit <peer-multiaddr> <agent-id> <task>",
 		Short: "Submit an async task to a trusted peer and return its task id",
@@ -66,6 +66,9 @@ func NewTaskCommand() *cobra.Command {
 		"Spend cap for this task (decimal); binds the request's econ max_charge — the peer may price_floor:-reject and failover proceeds")
 	submitCmd.Flags().
 		StringArrayVar(&submitAttaches, "attach", nil, "Attach a local file to the remote task (repeatable)")
+	submitCmd.Flags().
+		StringArrayVar(&submitClaims, "require-claim", nil,
+			"Require the peer's agent manifest claims to satisfy every key=value pair (repeatable, all-of); also constrains failover candidates")
 
 	statusCmd := &cobra.Command{
 		Use:   "status <peer-multiaddr> <task-id>",
@@ -141,11 +144,22 @@ func runTaskSubmit(
 		}
 	}
 
+	reqClaims, _ := cmd.Flags().GetStringArray("require-claim")
+	claims, err := internal.ParseRequireClaims(reqClaims)
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "Error: %v\n", err)
+		os.Exit(1)
+	}
+	if err := m.PeerSatisfiesClaims(pid, agentID, claims); err != nil {
+		fmt.Fprintf(os.Stderr, "Error: %v\n", err)
+		os.Exit(1)
+	}
 	usedPeer, taskID, err := m.SubmitRemoteTaskWithPeer(ctx, pid, mesh.RemoteCall{
 		TargetAgentID: agentID,
 		SystemPrompt:  task,
 		Media:         media,
 		MaxCost:       maxCost,
+		Requires:      mesh.Requirements{Claims: claims},
 	})
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "Remote submit failed: %v\n", err)

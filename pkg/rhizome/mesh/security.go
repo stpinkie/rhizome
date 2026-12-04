@@ -192,7 +192,35 @@ func (m *Mesh) checkRemoteAllowed(pid peer.ID, op, agentID string) error {
 			return fmt.Errorf("peer %s is not allowed to run agent %q", pid, agentID)
 		}
 	}
+
+	// Claim admission: the caller's own advertised posture must satisfy the
+	// rule's require_claims. Posture claims are stamped per-agent-manifest,
+	// so any single satisfying manifest admits the peer (they share node
+	// posture); a peer advertising no manifests fails closed.
+	if len(rule.RequireClaims) > 0 {
+		c, ok := m.PeerCapabilities(pid)
+		if !ok || !claimsSatisfied(c, "", rule.RequireClaims) {
+			return fmt.Errorf(
+				"claim_mismatch: peer %s manifests lack required claims (missing %v)",
+				pid, closestMissingClaims(c, rule.RequireClaims))
+		}
+	}
 	return nil
+}
+
+// closestMissingClaims reports the unmet claim pairs against the caller
+// manifest closest to satisfying the requirement — the audit detail for a
+// claim_mismatch rejection. Empty capability → all wanted pairs missing.
+func closestMissingClaims(c Capability, want map[string]string) []string {
+	best := sortedClaims(want)
+	bestN := len(best)
+	for i := range c.AgentManifests {
+		miss := missingClaims(c.AgentManifests[i].Claims, want)
+		if len(miss) < bestN {
+			best, bestN = miss, len(miss)
+		}
+	}
+	return best
 }
 
 // --- Inbound task capacity ---

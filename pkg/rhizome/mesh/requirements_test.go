@@ -5,6 +5,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -13,6 +14,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/stpinkie/rhizome/pkg/config"
+	"github.com/stpinkie/rhizome/pkg/rhizome/agentmanifest"
 	"github.com/stpinkie/rhizome/pkg/rhizome/agentrpc"
 	"github.com/stpinkie/rhizome/pkg/rhizome/agenttask"
 	"github.com/stpinkie/rhizome/pkg/rhizome/network"
@@ -28,6 +30,27 @@ func TestCapabilityServesRequirements(t *testing.T) {
 		Skills:          []string{"web-search"},
 		ShareableSkills: []string{"summarize"},
 		Allows:          map[string]bool{"spawn": true},
+	}
+
+	claimed := Capability{
+		Agents: []string{"main"},
+		Allows: map[string]bool{"spawn": true},
+		AgentManifests: []agentmanifest.Manifest{
+			{
+				AgentID: "main",
+				Claims: map[string]string{
+					"sandbox": "sandbox-exec",
+					"tools":   "fs,web",
+				},
+			},
+		},
+	}
+	unclaimed := Capability{
+		Agents: []string{"main"},
+		Allows: map[string]bool{"spawn": true},
+		AgentManifests: []agentmanifest.Manifest{
+			{AgentID: "main"}, // manifest present, no claims advertised
+		},
 	}
 
 	for _, tc := range []struct {
@@ -69,14 +92,41 @@ func TestCapabilityServesRequirements(t *testing.T) {
 	assert.False(t, capabilityServes(capable, "main", "delegate", Requirements{
 		Models: []string{"llama3"},
 	}))
+
+	// Claim requirements: all-of exact-match against the target agent's
+	// manifest claims. A manifest without claims never satisfies.
+	claimReq := func(pairs ...string) Requirements {
+		claims := make(map[string]string, len(pairs))
+		for _, p := range pairs {
+			k, v, _ := strings.Cut(p, "=")
+			claims[k] = v
+		}
+		return Requirements{Claims: claims}
+	}
+	assert.True(t, capabilityServes(claimed, "main", "spawn",
+		claimReq("sandbox=sandbox-exec")))
+	assert.True(t, capabilityServes(claimed, "main", "spawn",
+		claimReq("sandbox=sandbox-exec", "tools=fs,web")))
+	assert.False(t, capabilityServes(claimed, "main", "spawn",
+		claimReq("sandbox=none")))
+	assert.False(t, capabilityServes(claimed, "main", "spawn",
+		claimReq("sandbox=sandbox-exec", "evolution=on")))
+	assert.False(t, capabilityServes(unclaimed, "main", "spawn",
+		claimReq("sandbox=sandbox-exec")))
+	// A claim for a different agent's manifest does not leak across agents.
+	assert.False(t, capabilityServes(claimed, "other", "spawn",
+		claimReq("sandbox=sandbox-exec")))
 }
 
 func TestRequirementsStrings(t *testing.T) {
 	assert.True(t, Requirements{}.Empty())
 	assert.Equal(t, "", reqSuffix(Requirements{}))
 	assert.Equal(t,
-		" satisfying requirements (models=[a b], skills=[x])",
-		reqSuffix(Requirements{Models: []string{"a", "b"}, Skills: []string{"x"}}))
+		" satisfying requirements (models=[a b], skills=[x], claims=[k=v])",
+		reqSuffix(Requirements{
+			Models: []string{"a", "b"}, Skills: []string{"x"},
+			Claims: map[string]string{"k": "v"},
+		}))
 }
 
 func TestMeshPickPeerWithRequirements(t *testing.T) {

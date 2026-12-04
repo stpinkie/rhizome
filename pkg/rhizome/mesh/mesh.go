@@ -1711,6 +1711,23 @@ func (m *Mesh) PeerCapabilities(pid peer.ID) (Capability, bool) {
 	return c, ok
 }
 
+// PeerSatisfiesClaims reports whether the peer's advertised agent manifests
+// satisfy every wanted claim pair for agentID ("" / "*" = any manifest).
+// Used by explicit-peer commands (--require-claim) where no PickPeer
+// filtering happens; the error names the unmet pairs for the operator.
+func (m *Mesh) PeerSatisfiesClaims(pid peer.ID, agentID string, want map[string]string) error {
+	if len(want) == 0 {
+		return nil
+	}
+	c, ok := m.PeerCapabilities(pid)
+	if ok && claimsSatisfied(c, agentID, want) {
+		return nil
+	}
+	return fmt.Errorf(
+		"peer %s does not satisfy required claims (missing %v)",
+		pid, closestMissingClaims(c, want))
+}
+
 // ReceivedAgentManifests returns the agent manifests held from peers'
 // capability announces (post-verification and lifecycle filtering).
 func (m *Mesh) ReceivedAgentManifests() []agentmanifest.Manifest {
@@ -2331,11 +2348,16 @@ type Requirements struct {
 	// Skills limits picking to peers advertising one of these skills in
 	// either skills or shareable_skills.
 	Skills []string
+	// Claims limits picking to peers whose target-agent manifest claims
+	// satisfy every key=value pair (all-of exact-match, no globs). A peer
+	// advertising no manifest claims for the agent never satisfies a
+	// non-empty Claims requirement.
+	Claims map[string]string
 }
 
 // Empty reports whether the requirements constrain picking at all.
 func (r Requirements) Empty() bool {
-	return len(r.Models) == 0 && len(r.Skills) == 0
+	return len(r.Models) == 0 && len(r.Skills) == 0 && len(r.Claims) == 0
 }
 
 // String renders the constraint for errors and logs.
@@ -2347,7 +2369,69 @@ func (r Requirements) String() string {
 	if len(r.Skills) > 0 {
 		parts = append(parts, fmt.Sprintf("skills=%v", r.Skills))
 	}
+	if len(r.Claims) > 0 {
+		parts = append(parts, fmt.Sprintf("claims=%v", sortedClaims(r.Claims)))
+	}
 	return strings.Join(parts, ", ")
+}
+
+// sortedClaims renders a claims map as sorted key=value pairs for stable
+// error/log output.
+func sortedClaims(claims map[string]string) []string {
+	keys := make([]string, 0, len(claims))
+	for k := range claims {
+		keys = append(keys, k)
+	}
+	sort.Strings(keys)
+	out := make([]string, 0, len(keys))
+	for _, k := range keys {
+		out = append(out, k+"="+claims[k])
+	}
+	return out
+}
+
+// claimsSatisfied reports whether the capability's agent manifests include
+// one for agentID (or any manifest when agentID is empty/"*") whose claims
+// satisfy every wanted key=value pair. Absence never satisfies: a peer
+// advertising no claims for the agent fails a non-empty requirement.
+func claimsSatisfied(c Capability, agentID string, want map[string]string) bool {
+	if len(want) == 0 {
+		return true
+	}
+	for i := range c.AgentManifests {
+		mf := &c.AgentManifests[i]
+		if agentID != "" && agentID != "*" && mf.AgentID != agentID {
+			continue
+		}
+		if manifestClaimsSatisfy(mf.Claims, want) {
+			return true
+		}
+	}
+	return false
+}
+
+// manifestClaimsSatisfy is the all-of exact-match predicate shared by
+// outbound peer picking and inbound ACL admission.
+func manifestClaimsSatisfy(have, want map[string]string) bool {
+	for k, v := range want {
+		if have[k] != v {
+			return false
+		}
+	}
+	return true
+}
+
+// missingClaims lists the wanted key=value pairs absent from have — the
+// audit/error detail for a claim_mismatch rejection.
+func missingClaims(have, want map[string]string) []string {
+	var out []string
+	for _, kv := range sortedClaims(want) {
+		k := strings.SplitN(kv, "=", 2)[0]
+		if have[k] != want[k] {
+			out = append(out, kv)
+		}
+	}
+	return out
 }
 
 // reqSuffix renders a " satisfying requirements (…)" clause for
@@ -2551,6 +2635,9 @@ func capabilityServes(c Capability, agentID, op string, req Requirements) bool {
 	if len(req.Skills) > 0 &&
 		!slicesOverlap(req.Skills, c.Skills) &&
 		!slicesOverlap(req.Skills, c.ShareableSkills) {
+		return false
+	}
+	if len(req.Claims) > 0 && !claimsSatisfied(c, agentID, req.Claims) {
 		return false
 	}
 	if agentID == "" {

@@ -120,7 +120,7 @@ func mutateTrustedPeers(peerID string, add bool) {
 // text, and dispatch via runMeshClient — spawn differs only in the async
 // dispatch flag.
 func newMeshClientCommand(use, short string, spawn bool) *cobra.Command {
-	var attaches []string
+	var attaches, reqClaims []string
 	var maxCost string
 	cmd := &cobra.Command{
 		Use:   use,
@@ -156,6 +156,9 @@ func newMeshClientCommand(use, short string, spawn bool) *cobra.Command {
 	cmd.Flags().String("bootstrap", "", "Optional bootstrap multiaddr of a Rhizome daemon")
 	cmd.Flags().
 		StringArrayVar(&attaches, "attach", nil, "Attach a local file to the remote task (repeatable)")
+	cmd.Flags().
+		StringArrayVar(&reqClaims, "require-claim", nil,
+			"Require the peer's agent manifest claims to satisfy every key=value pair (repeatable, all-of); also constrains failover candidates")
 	cmd.Flags().
 		StringVar(&maxCost, "max-cost", "",
 			"Spend cap for this task (decimal); binds the request's econ max_charge — the peer may price_floor:-reject and failover proceeds")
@@ -284,6 +287,17 @@ func runMeshClient(flags *pflag.FlagSet, maddrStr, agentID, task string, spawn b
 
 	media := attachMedia(flags)
 	maxCost, _ := flags.GetString("max-cost")
+	reqClaims, _ := flags.GetStringArray("require-claim")
+	claims, err := internal.ParseRequireClaims(reqClaims)
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "Error: %v\n", err)
+		os.Exit(1)
+	}
+	if err := m.PeerSatisfiesClaims(pid, agentID, claims); err != nil {
+		fmt.Fprintf(os.Stderr, "Error: %v\n", err)
+		os.Exit(1)
+	}
+	requires := mesh.Requirements{Claims: claims}
 
 	if spawn {
 		if noWait, _ := flags.GetBool("no-wait"); noWait {
@@ -292,6 +306,7 @@ func runMeshClient(flags *pflag.FlagSet, maddrStr, agentID, task string, spawn b
 				SystemPrompt:  task,
 				Media:         media,
 				MaxCost:       maxCost,
+				Requires:      requires,
 			})
 			if err != nil {
 				fmt.Fprintf(os.Stderr, "Remote submit failed: %v\n", err)
@@ -315,6 +330,7 @@ func runMeshClient(flags *pflag.FlagSet, maddrStr, agentID, task string, spawn b
 		Media:         media,
 		UsageSink:     &usage,
 		MaxCost:       maxCost,
+		Requires:      requires,
 	})
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "Remote call failed: %v\n", err)

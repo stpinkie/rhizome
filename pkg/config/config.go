@@ -413,6 +413,13 @@ type MeshACLRule struct {
 	// once. 0 means "no per-peer cap" (the global cap still applies);
 	// negative exempts the peer from capacity checks entirely.
 	MaxConcurrent int `json:"max_concurrent,omitempty"`
+	// RequireClaims gates inbound remote calls on the *caller's* advertised
+	// posture: every key=value pair must appear in at least one of the
+	// calling peer's agent-manifest claims (all-of exact-match, no globs).
+	// A peer advertising no satisfying manifest is rejected with the
+	// "claim_mismatch:" class so callers fail over. Empty means no claim
+	// admission check.
+	RequireClaims map[string]string `json:"require_claims,omitempty"`
 }
 
 func (m *MeshConfig) MarshalJSON() ([]byte, error) {
