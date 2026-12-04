@@ -17,6 +17,7 @@ func (h *Handler) registerEvolutionRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("GET /api/evolution/drafts", h.handleEvolutionProxy)
 	mux.HandleFunc("GET /api/evolution/records", h.handleEvolutionProxy)
 	mux.HandleFunc("GET /api/evolution/skills", h.handleEvolutionProxy)
+	mux.HandleFunc("GET /api/evolution/activity", h.handleEvolutionProxy)
 	mux.HandleFunc("POST /api/evolution/run", h.handleEvolutionProxy)
 	mux.HandleFunc("POST /api/evolution/drafts/{id}/accept", h.handleEvolutionProxy)
 	mux.HandleFunc("POST /api/evolution/drafts/{id}/reject", h.handleEvolutionProxy)

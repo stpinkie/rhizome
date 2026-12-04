@@ -36,7 +36,7 @@ When `evolution.enabled` is false, `mode` is treated as disabled at runtime.
 |---------|----------|
 | `after_turn` | Run the cold path after eligible turns. |
 | `scheduled` | Run the cold path at configured `cold_path_times`. |
-| `manual` | Do not run automatically. There is no user-facing Web/API/CLI trigger yet; code can still invoke `Runtime.RunColdPathOnce`. |
+| `manual` | Do not run automatically. Trigger on demand with `rhizome evolution run` or `POST /evolution/run`. |
 
 `cold_path_times` uses `HH:MM` strings and is ignored unless the trigger is `scheduled`.
 
@@ -44,4 +44,25 @@ When `evolution.enabled` is false, `mode` is treated as disabled at runtime.
 
 By default, evolution state is stored under the workspace. `state_dir` can redirect that state to another directory. The state includes learning records, clustered pattern records, drafts, and skill profiles.
 
-For user-facing configuration fields, see the [Configuration Guide](../guides/configuration.md#agent-self-evolution).
+For user-facing configuration fields, see the [Configuration Guide](../guides/configuration.md#agent-self-evolution) and the [Evolution Guide](../guides/evolution.md).
+
+## Observability (v0.18.0, Track 155)
+
+Every lifecycle transition emits an `evolution.*` runtime event on the
+agent loop's bus **and** appends to `evolution-audit.jsonl` in the state
+dir (10 MB × 3 rotation): `run.started/finished`,
+`draft.candidate/quarantined/accepted/rejected`,
+`skill.applied/rollback/lifecycle`. `rhizome evolution activity` and
+`GET /evolution/activity` read the trail back; `evolution status` gains
+persisted `recent_runs` alongside the in-memory `last_runs`.
+
+## Evolved-skill sharing (v0.18.0, Track 156)
+
+`rhizome evolution share <name>` is the operator-reviewed export path:
+it requires the `.evolution-origin.json` marker every committed apply
+writes, re-scans with the guard, and adds the skill to `mesh.skill_share`.
+The marker travels inside the bundle, so pulled skills keep their
+generating-draft provenance (`evolution_draft_id` on pull results, the
+web skills API's `origin_kind: "evolution"`, and the manifest's
+`evolved_skills` count+digest summary). Shared evolved skills are
+operator-reviewed exports — the mesh does not endorse them.

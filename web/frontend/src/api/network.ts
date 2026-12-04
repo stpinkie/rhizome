@@ -649,3 +649,93 @@ async function extractErrorMessage(res: Response): Promise<string> {
   }
   return `API error: ${res.status} ${res.statusText}`
 }
+
+// --- Session home (mesh.session_home) ---
+
+export interface SessionHomeRecord {
+  session: { agent_id: string; session_key: string }
+  home_peer: string
+  epoch: number
+  seq: number
+  snapshot_hash?: string
+  snapshot_seq?: number
+  updated_at: string
+  replicas?: string[]
+  is_home: boolean
+  health?: string
+}
+
+export interface SessionHomeStatus {
+  enabled: boolean
+  local_peer: string
+  sessions: SessionHomeRecord[]
+}
+
+export interface SessionHomeEvent {
+  session: { agent_id: string; session_key: string }
+  epoch: number
+  seq: number
+  prev_hash?: string
+  hash: string
+  op: Record<string, unknown>
+  author: string
+  home_peer: string
+  created_at: string
+}
+
+export async function getSessionHomeStatus(): Promise<SessionHomeStatus> {
+  return request<SessionHomeStatus>(`/api/network/session-home`)
+}
+
+export async function getSessionHomeSession(
+  agent: string,
+  key: string,
+): Promise<Record<string, unknown>> {
+  const params = new URLSearchParams({ agent, key })
+  return request<Record<string, unknown>>(
+    `/api/network/session-home/session?${params.toString()}`,
+  )
+}
+
+export async function getSessionHomeEvents(
+  agent: string,
+  key: string,
+  since = 0,
+): Promise<{
+  events: SessionHomeEvent[]
+  seq: number
+  epoch: number
+  bundle_ref?: string
+}> {
+  const params = new URLSearchParams({ agent, key, since: String(since) })
+  return request(`/api/network/session-home/events?${params.toString()}`)
+}
+
+export async function migrateSessionHome(
+  agent: string,
+  key: string,
+  target: string,
+): Promise<Record<string, unknown>> {
+  return request<Record<string, unknown>>(
+    `/api/network/session-home/session/migrate`,
+    {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ agent, key, target }),
+    },
+  )
+}
+
+export async function snapshotSessionHome(
+  agent: string,
+  key: string,
+): Promise<Record<string, unknown>> {
+  return request<Record<string, unknown>>(
+    `/api/network/session-home/session/snapshot`,
+    {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ agent, key }),
+    },
+  )
+}

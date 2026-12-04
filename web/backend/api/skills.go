@@ -38,6 +38,9 @@ type skillSupportItem struct {
 	RegistryURL      string `json:"registry_url,omitempty"`
 	InstalledVersion string `json:"installed_version,omitempty"`
 	InstalledAt      int64  `json:"installed_at,omitempty"`
+	// EvolutionDraftID is set when the skill carries an
+	// .evolution-origin.json marker — the draft that produced its content.
+	EvolutionDraftID string `json:"evolution_draft_id,omitempty"`
 }
 
 type skillDetailResponse struct {
@@ -728,6 +731,15 @@ func enrichSkillInfo(cfg *config.Config, skill skills.SkillInfo) (skillSupportIt
 		}
 	default:
 		item.OriginKind = "builtin"
+	}
+
+	// An .evolution-origin.json marker is the strongest provenance signal —
+	// it survives mesh pulls inside the bundle, so a pulled evolved skill
+	// still reports its generating draft here.
+	if evo, err := skills.ReadEvolutionOrigin(filepath.Dir(skill.Path)); err == nil &&
+		evo.OriginKind == skills.EvolutionOriginKind {
+		item.OriginKind = "evolution"
+		item.EvolutionDraftID = evo.DraftID
 	}
 
 	return item, nil

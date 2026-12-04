@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"sort"
 
 	"github.com/stpinkie/rhizome/pkg/fileutil"
 )
@@ -59,4 +60,28 @@ func ReadEvolutionOrigin(dir string) (EvolutionOriginMeta, error) {
 		return meta, fmt.Errorf("parse %s: %w", EvolutionOriginFile, err)
 	}
 	return meta, nil
+}
+
+// EvolvedSkillNames returns the names of skills under <workspace>/skills
+// carrying a parseable .evolution-origin.json marker — the set a manifest
+// or share surface can summarize without leaking per-skill detail.
+func EvolvedSkillNames(workspace string) []string {
+	root := filepath.Join(workspace, "skills")
+	entries, err := os.ReadDir(root)
+	if err != nil {
+		return nil
+	}
+	var out []string
+	for _, e := range entries {
+		if !e.IsDir() {
+			continue
+		}
+		meta, err := ReadEvolutionOrigin(filepath.Join(root, e.Name()))
+		if err != nil || meta.OriginKind != EvolutionOriginKind {
+			continue
+		}
+		out = append(out, e.Name())
+	}
+	sort.Strings(out)
+	return out
 }

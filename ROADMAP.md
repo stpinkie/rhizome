@@ -75,12 +75,32 @@ writes until healing, and money-path fencing still relies on the L1
 nonce as final arbiter. Claims beyond that scope are out of bounds until
 the design says otherwise.
 
-## Next milestone: session-home model — **DESIGN ONLY**
+## Session-home model — **BUILT** (PR #114, merged via `aligned`)
 
 Chat/session state is per-device today (why the `chat` lease scope was
-dropped). The agreed direction — sessions have a **home device** that
-owns the authoritative history; "follow chat" migrates home (copy
-session files, update a replicated pointer); appends only at home,
-reads from any replica. Gives chat single-writer semantics without a
-full lease. Full sketch: `docs/design/lease-resume.md` §14. Not yet
-built.
+dropped). The session-home model gives each JSONL-backed agent session a
+**pinned home peer** owning authoritative history: all writes route to
+home over signed, hash-chained `SessionEvent`s
+(`/rhizome/session-home/1.0.0`), replicas catch up via event tails or
+`SessionBundle` snapshots over the blob protocol, and reads serve a fresh
+replica or fail retryably. "Follow chat" is `rhizome mesh session
+migrate` — a pinned 3-phase home migration, no auto-failover. Surfaces:
+`rhizome mesh session` CLI, `/network/session-home/*` daemon endpoints,
+web backend proxy. Design + as-built notes:
+`docs/design/lease-resume.md` §14; implementation `pkg/sessionhome`.
+
+Honest limits carried forward: single-writer at the pinned home only;
+scope is `session.SessionStore` JSONL sessions (ACP/SubTurn ephemeral
+sessions unchanged); replicas learn a remote home only via migration or
+a `home` event — first contact defaults to local-home; replica interest
+push is best-effort (pull catch-up always works).
+
+## v0.18.0 — agent self-evolution — **SHIPPED** (Tracks 148–157; 158 pending tag)
+
+Per-turn learning records → clustered patterns → LLM skill drafts →
+guarded apply with provenance, rollback, retention, and feedback —
+plus observability (`evolution.*` events + audit trail), evolved-skill
+mesh sharing with manifest summaries, and a first-cut web review panel.
+Operator docs: `docs/guides/evolution.md`,
+`docs/operations/evolution-review.md`; release notes
+`docs/release-notes/v0.18.0.md`.

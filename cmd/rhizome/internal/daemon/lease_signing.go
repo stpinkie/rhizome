@@ -52,7 +52,7 @@ func signingForwardExecutor(
 		switch done.Status {
 		case web3.StatusSent, web3.StatusDone:
 			return json.Marshal(web3.SigningForwardResult{
-				TxHash: done.TxHash, Result: done.Result,
+				TxHash: done.TxHash, Result: done.Result, RawTx: done.RawTx,
 			})
 		default:
 			// Still approved/pending/expired — no outcome to report.

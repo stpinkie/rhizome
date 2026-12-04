@@ -15,6 +15,8 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"sort"
+	"strings"
 	"time"
 )
 
@@ -31,6 +33,11 @@ type Manifest struct {
 	Models []string `json:"models,omitempty"`
 	// Skills lists the agent's configured skill names.
 	Skills []string `json:"skills,omitempty"`
+	// EvolvedSkills summarizes machine-evolved skills in the agent's
+	// workspace — a count + digest rather than names, so the manifest can
+	// advertise that evolution produced skills without enumerating them.
+	// Nil when the agent has none (emit-when-set).
+	EvolvedSkills *EvolvedSkillSummary `json:"evolved_skills,omitempty"`
 	// PeerID is the issuing node's libp2p peer id.
 	PeerID string `json:"peer_id"`
 	// IssuedAt is when the manifest was issued.
@@ -40,13 +47,38 @@ type Manifest struct {
 	Signature []byte `json:"signature,omitempty"`
 }
 
+// EvolvedSkillSummary advertises evolved-skill presence without naming the
+// skills: Count plus a sha256 digest over the sorted name list, so peers can
+// detect "this agent runs evolved skills" and notice set changes without
+// learning which skills exist.
+type EvolvedSkillSummary struct {
+	Count  int    `json:"count"`
+	Digest string `json:"digest"`
+}
+
+// EvolvedSkillSummaryFor builds the summary for a sorted (or unsorted) name
+// list; nil when empty so manifests omit the field entirely.
+func EvolvedSkillSummaryFor(names []string) *EvolvedSkillSummary {
+	if len(names) == 0 {
+		return nil
+	}
+	sorted := append([]string(nil), names...)
+	sort.Strings(sorted)
+	sum := sha256.Sum256([]byte(strings.Join(sorted, "\n")))
+	return &EvolvedSkillSummary{
+		Count:  len(sorted),
+		Digest: "sha256:" + hex.EncodeToString(sum[:16]),
+	}
+}
+
 // Input carries the unsigned fields a node stamps into a manifest.
 type Input struct {
-	AgentID string
-	Name    string
-	Persona string
-	Models  []string
-	Skills  []string
+	AgentID       string
+	Name          string
+	Persona       string
+	Models        []string
+	Skills        []string
+	EvolvedSkills *EvolvedSkillSummary
 }
 
 // agentIDPattern bounds manifest file names.

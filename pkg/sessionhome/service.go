@@ -673,6 +673,7 @@ func (s *Service) HandleRequest(ctx context.Context, from string, req *Request) 
 		if err != nil {
 			return fail(err.Error(), true)
 		}
+		s.notifyReplicas(ctx, id, ev)
 		return &Response{OK: true, Event: ev, Seq: ev.Seq, Epoch: ev.Epoch}
 
 	case OpEvents:
@@ -720,6 +721,41 @@ func (s *Service) HandleRequest(ctx context.Context, from string, req *Request) 
 		return s.handleMigBegin(ctx, from, id, req)
 	case OpMigCommit:
 		return s.handleMigCommit(ctx, from, id, req)
+	case OpPush:
+		// Home → replica delivery of one signed event. Push is a
+		// latency optimization over pull: the replica still verifies the
+		// hash and only applies an event that extends its cursor by
+		// exactly one seq in the same epoch — anything else falls back
+		// to the normal catch-up path.
+		if req.Event == nil {
+			return fail("missing event", false)
+		}
+		ev := *req.Event
+		if ev.Session != id {
+			return fail("event session mismatch", false)
+		}
+		if !ev.VerifyHash() {
+			return fail("event hash mismatch", false)
+		}
+		st, ok, err := s.store.LoadReplicaState(ctx, id, s.localPeer)
+		if err != nil {
+			return fail(err.Error(), true)
+		}
+		if ok {
+			if ev.Epoch != st.Epoch || ev.Seq <= st.Seq {
+				return &Response{OK: true} // stale/foreign epoch — pull decides
+			}
+			if ev.Seq != st.Seq+1 {
+				return fail("push gap — pull required", true)
+			}
+		} else if ev.Seq != 1 {
+			return fail("no replica state — pull required", true)
+		}
+		if err := s.applyEvent(ctx, id, ev); err != nil {
+			return fail(err.Error(), IsRetryable(err))
+		}
+		return &Response{OK: true, Seq: ev.Seq, Epoch: ev.Epoch}
+
 	case OpHome:
 		rec, err := s.HomeFor(ctx, id)
 		if err != nil {
@@ -729,6 +765,37 @@ func (s *Service) HandleRequest(ctx context.Context, from string, req *Request) 
 
 	default:
 		return fail("unknown op "+req.Op, false)
+	}
+}
+
+// notifyReplicas pushes a freshly-appended event to every registered
+// replica, best-effort and asynchronous — pull-based catch-up remains
+// the correctness path; push only removes the polling latency.
+func (s *Service) notifyReplicas(ctx context.Context, id SessionID, ev *SessionEvent) {
+	rec, ok, err := s.store.LoadRecord(ctx, id)
+	if err != nil || !ok || len(rec.Replicas) == 0 {
+		return
+	}
+	r, err := s.remoteFor()
+	if err != nil {
+		return
+	}
+	for _, peerID := range rec.Replicas {
+		if peerID == s.localPeer || peerID == "" {
+			continue
+		}
+		go func(to string) {
+			// Push outlives the request ctx by design (best-effort
+			// delivery); WithoutCancel keeps values, drops cancellation.
+			pctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+			defer cancel()
+			evCopy := *ev
+			_, _ = r.Call(pctx, to, &Request{
+				Op:      OpPush,
+				Session: &id,
+				Event:   &evCopy,
+			})
+		}(peerID)
 	}
 }
 

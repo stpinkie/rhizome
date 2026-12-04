@@ -36,6 +36,8 @@ func NewEvolutionCommand() *cobra.Command {
 		newRollbackCommand(),
 		newPruneCommand(),
 		newFeedbackCommand(),
+		newActivityCommand(),
+		newShareCommand(),
 	)
 	return cmd
 }

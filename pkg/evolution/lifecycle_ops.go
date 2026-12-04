@@ -24,7 +24,15 @@ func (rt *Runtime) transitionSkill(workspace, skillName string, target SkillStat
 		return SkillProfile{}, fmt.Errorf("%w: workspace and skill name required", ErrSkillTransition)
 	}
 	store := rt.storeForWorkspace(workspace)
-	return TransitionSkill(store, workspace, skillName, target, rt.now())
+	profile, err := TransitionSkill(store, workspace, skillName, target, rt.now())
+	if err != nil {
+		return SkillProfile{}, err
+	}
+	rt.observe(workspace, "skill.lifecycle", map[string]any{
+		"skill":  skillName,
+		"status": string(profile.Status),
+	})
+	return profile, nil
 }
 
 // PruneState runs the retention sweep for one workspace outside the cold

@@ -49,16 +49,20 @@ pretending to be core.
   seed vault (`pkg/rhizome/identity/seed.go`, KeyProvider keyring/scrypt)
   and web3 wallets derive BIP44 `m/44'/60'/0'/0/<i>` secp256k1 keys from
   it (`pkg/web3/bip32.go`) — same-mnemonic devices share wallets with no
-  secret replication. The broader domain-separated multi-path scheme
-  (session keys etc.) remains **[NOT BUILT]**. The key that syncs state
+  secret replication. Domain-separated multi-path derivation is now
+  **[EXISTS]** — `identity.DerivePurpose` derives purpose keys under
+  `m/44'/coin'/purpose'/index'` (session/commit/channel), leaving the
+  node path stable. The key that syncs state
   must never be the key that spends — funds keys derive from the seed,
   not the node/lease keys.
 - State sync: git-style merge, blob dedup. **[EXISTS]** —
   `pkg/rhizome/sync` (go-git packfile transport, deterministic commits),
   `pkg/rhizome/merge` (diff3 three-way), `pkg/rhizome/blob` (offset-resume,
   dedup, `.partial-<hash>` staging). Signed manifests for *state*:
-  **[PARTIAL]** — agent manifests are signed (`pkg/rhizome/agentmanifest`)
-  but workspace commits are unsigned.
+  **[EXISTS]** — agent manifests are signed (`pkg/rhizome/agentmanifest`)
+  and workspace commits now carry node-signed manifests
+  (`pkg/rhizome/sync/manifest.go`, PurposeCommit-derived key: commit +
+  tree hashes, parents, timestamp).
 - Signed **hash-chained log** — appended only by the current lease-holder.
   **[EXISTS]** — `pkg/rhizome/lease` `Store`: per-scope JSONL chains,
   prev-hash links, size-capped segment rotation, `AddRemote` merge,
@@ -104,8 +108,9 @@ contiguous chains. `mesh.lease.enabled` defaults **off**.
   hash-chain after partition heals. **[EXISTS]** — four scopes
   (`workspace`, `config`, `signing`, `tasks`) take full leases;
   `activity`/`chat` were dropped (activity is a derived projection of
-  fenced events; chat is per-device state pending the session-home
-  model — design §14). Per-scope TTL/enable overrides under `mesh.lease.*`.
+  fenced events; chat sessions are per-device state replicated by the
+  session-home model — `pkg/sessionhome`, lease-resume §14, merged via
+  PR #114). Per-scope TTL/enable overrides under `mesh.lease.*`.
 - Honest limits (unchanged): two-node honest-peer fencing, not BFT;
   bounded clock skew by assumption; `swarm`/`blackboard` state out of
   v1 scope. `swarm.Epoch` renamed `CoordinatorEpoch` to disambiguate.
@@ -113,13 +118,17 @@ contiguous chains. `mesh.lease.enabled` defaults **off**.
 ### A3. Inference mesh (GPU serving)
 
 - A GPU node serves a llama.cpp **API** across the mesh — no weight
-  distribution, no firewall holes (libp2p transport only). **[PARTIAL]** —
+  distribution, no firewall holes (libp2p transport only). **[EXISTS]** —
   `llama-cpp`/`llama-cpp-vulkan` catalog modules (ondemand, digest-pinned
-  weights, `module start`); serving composition across a real mesh hop is
-  untested.
+  weights, `module start`); mesh-hop serving is test-covered
+  (`TestMeshHopInferenceServing`: delegate → serving peer → stub
+  llama.cpp endpoint → usage report back).
 - Discovery via existing DHT + capability manifests. **[EXISTS]**.
-  Auth via signed capability tokens. **[PARTIAL]** — module bridge tokens
-  + mesh trust exist; no per-inference capability tokens.
+  Auth via signed capability tokens. **[PARTIAL→groundwork]** —
+  `InferenceToken` (pkg/rhizome/mesh/capability_token.go) mints/verifies
+  short-lived per-inference grants (issuer/subject/model/expiry);
+  module bridge tokens + mesh trust exist; tokens are not yet required
+  on the serving path.
 - **Metering, not billing** — usage counters for a trusted private fleet.
   **[EXISTS]** — `want_usage`/`usage` wire fields (Track 94). The paired
   economy that also meters is bucket B (parked) — do not conflate.
@@ -144,12 +153,18 @@ contiguous chains. `mesh.lease.enabled` defaults **off**.
      **[EXISTS]** for agent sends (`web3_send`/`web3_sign` → pending queue).
   2. verify inclusion via light client + confirmation threshold.
      **[PARTIAL]** — `waitConfirmed`/`confDepth` polling exists
-     (`pkg/settlement/rpc.go`, `pkg/web3/watch.go`); no light-client
-     Merkle-proof verification.
+     (`pkg/settlement/rpc.go`, `pkg/web3/watch.go`); state-trie proof
+     verification landed (`pkg/web3/proof.go`, eth_getProof walk) but
+     receipt/payload inclusion and send-time wiring remain.
   3. timeout → recompute gas, resubmit **same nonce** — thermostat, never
-     RBF war. **[NOT BUILT]** — no nonce-resubmit logic exists.
-  4. reconcile pending txs against receipts. **[PARTIAL]** —
-     `web3_send_status`/receipt decode exist; no systematic reconciliation.
+     RBF war. **[EXISTS]** — `PendingReconciler` re-broadcasts stored
+     signed bytes (`raw_tx`) on a 2m/8-attempt thermostat
+     (`pkg/web3/reconcile.go`); gas is fixed at signing, so resubmission
+     is byte-identical same-nonce.
+  4. reconcile pending txs against receipts. **[EXISTS]** — the
+     reconciler sweeps every `StatusSent` entry each tick, stamping
+     `confirmed_at`/`confirmed_block` from receipts and resubmitting
+     dropped broadcasts.
 - `web3_*` agent tools — all 18 inventoried and tagged **A4** (reads,
   contract call/send, ERC-20/721, ENS, watch, gated send/sign/approve,
   wallet/pending/status). `pkg/web3` library stays A4; bucket-B packages

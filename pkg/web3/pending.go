@@ -89,6 +89,17 @@ type PendingEntry struct {
 	TxHash     string        `json:"tx_hash,omitempty"`
 	Result     string        `json:"result,omitempty"` // sign kind: 0x signature
 	Error      string        `json:"error,omitempty"`
+
+	// Broadcast bookkeeping for the reconciliation sweep (Track: A4 tx
+	// lifecycle). RawTx is the exact signed payload that produced TxHash —
+	// resubmission re-broadcasts these bytes, so the nonce and hash never
+	// change (same-nonce retry, never RBF).
+	RawTx          string     `json:"raw_tx,omitempty"` // 0x hex signed tx
+	SentAt         *time.Time `json:"sent_at,omitempty"`
+	ResendCount    int        `json:"resend_count,omitempty"`
+	LastResendAt   *time.Time `json:"last_resend_at,omitempty"`
+	ConfirmedAt    *time.Time `json:"confirmed_at,omitempty"`
+	ConfirmedBlock uint64     `json:"confirmed_block,omitempty"`
 }
 
 const (
@@ -247,7 +258,10 @@ func (s *PendingStore) Resolve(id string, approve bool, resolvedBy string) (*Pen
 }
 
 // Complete marks an approved entry sent/done/failed after execution.
-func (s *PendingStore) Complete(id, txHash, result string, execErr error) (*PendingEntry, error) {
+// rawHex carries the signed broadcast bytes ("" for sign-kind and
+// forwarded-without-raw outcomes) so the reconciler can resubmit the
+// identical transaction later.
+func (s *PendingStore) Complete(id, txHash, result, rawHex string, execErr error) (*PendingEntry, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	f, err := s.read()
@@ -267,6 +281,15 @@ func (s *PendingStore) Complete(id, txHash, result string, execErr error) (*Pend
 	} else {
 		e.TxHash = txHash
 		e.Result = result
+		if rawHex != "" {
+			e.RawTx = rawHex
+		}
+		if e.Kind != KindSign {
+			now := s.clock()
+			if e.SentAt == nil {
+				e.SentAt = &now
+			}
+		}
 		if e.Kind == KindSign {
 			e.Status = StatusDone
 		} else {
@@ -294,7 +317,7 @@ func (s *PendingStore) ExecuteApproved(ctx context.Context, id string,
 		return nil, fmt.Errorf("request %s is %s, not approved", id, e.Status)
 	}
 	fail := func(err error) (*PendingEntry, error) {
-		done, _ := s.Complete(id, "", "", err)
+		done, _ := s.Complete(id, "", "", "", err)
 		return done, err
 	}
 	// A2 fencing gate (docs/design/lease-resume.md §8): signing is a fenced
@@ -330,13 +353,13 @@ func (s *PendingStore) ExecuteApproved(ctx context.Context, id string,
 				TxHash:   out.TxHash,
 			})
 		}
-		return s.Complete(id, out.TxHash, out.Result, nil)
+		return s.Complete(id, out.TxHash, out.Result, out.RawTx, nil)
 	}
-	txHash, result, execErr := s.executeEntry(ctx, e, wallets, provider, ledger)
+	txHash, result, rawHex, execErr := s.executeEntry(ctx, e, wallets, provider, ledger)
 	if execErr != nil {
 		return fail(execErr)
 	}
-	return s.Complete(id, txHash, result, nil)
+	return s.Complete(id, txHash, result, rawHex, nil)
 }
 
 // executeEntry is the post-gate execution core shared by the local path
@@ -346,10 +369,10 @@ func (s *PendingStore) ExecuteApproved(ctx context.Context, id string,
 // completion and ledger semantics.
 func (s *PendingStore) executeEntry(ctx context.Context, e *PendingEntry,
 	wallets *WalletStore, provider *Provider, ledger *SpendLedger,
-) (string, string, error) {
+) (txHash, result, rawHex string, err error) {
 	priv, err := wallets.PrivateKey(e.From)
 	if err != nil {
-		return "", "", err
+		return "", "", "", err
 	}
 	defer priv.Zero()
 
@@ -357,36 +380,36 @@ func (s *PendingStore) executeEntry(ctx context.Context, e *PendingEntry,
 	case KindSign:
 		msg, err := ParseHexBytes(e.Message)
 		if err != nil {
-			return "", "", fmt.Errorf("decode message: %w", err)
+			return "", "", "", fmt.Errorf("decode message: %w", err)
 		}
 		sig, err := SignMessage(priv, msg)
 		if err != nil {
-			return "", "", err
+			return "", "", "", err
 		}
-		return "", "0x" + hex.EncodeToString(sig), nil
+		return "", "0x" + hex.EncodeToString(sig), "", nil
 
 	default: // send | approve | contract — all tx broadcasts
 		req, err := e.txRequest()
 		if err != nil {
-			return "", "", err
+			return "", "", "", err
 		}
 		// Verify the endpoint's live chain matches what was approved —
 		// refuse rather than sign on the wrong network.
 		liveChain, err := ChainID(ctx, provider)
 		if err != nil {
-			return "", "", fmt.Errorf("chain id: %w", err)
+			return "", "", "", fmt.Errorf("chain id: %w", err)
 		}
 		if e.ChainID != 0 && liveChain != e.ChainID {
-			return "", "", fmt.Errorf("endpoint is on chain %d, request was approved for %d",
+			return "", "", "", fmt.Errorf("endpoint is on chain %d, request was approved for %d",
 				liveChain, e.ChainID)
 		}
 		req.ChainID = liveChain
 		if err := FillTxDefaults(ctx, provider, e.From, req); err != nil {
-			return "", "", fmt.Errorf("fill tx: %w", err)
+			return "", "", "", fmt.Errorf("fill tx: %w", err)
 		}
 		raw, signedHash, err := SignTx(req, priv)
 		if err != nil {
-			return "", "", err
+			return "", "", "", err
 		}
 		txHash, err := SendRawTransaction(ctx, provider, raw)
 		if err != nil {
@@ -397,7 +420,7 @@ func (s *PendingStore) executeEntry(ctx context.Context, e *PendingEntry,
 			if found, lookErr := txOnChain(ctx, provider, signedHash); lookErr == nil && found {
 				txHash = signedHash
 			} else {
-				return "", "", fmt.Errorf("broadcast: %w", err)
+				return "", "", "", fmt.Errorf("broadcast: %w", err)
 			}
 		}
 		if ledger != nil {
@@ -409,15 +432,18 @@ func (s *PendingStore) executeEntry(ctx context.Context, e *PendingEntry,
 				TxHash:   txHash,
 			})
 		}
-		return txHash, "", nil
+		return txHash, "", "0x" + hex.EncodeToString(raw), nil
 	}
 }
 
 // SigningForwardResult is the outcome payload a signing ForwardExecutor
-// returns to the requesting node over ForwardWrite.
+// returns to the requesting node over ForwardWrite. RawTx carries the
+// signed broadcast bytes so the requester's queue can resubmit the
+// identical transaction during reconciliation.
 type SigningForwardResult struct {
 	TxHash string `json:"tx_hash,omitempty"`
 	Result string `json:"result,omitempty"` // sign kind: 0x signature
+	RawTx  string `json:"raw_tx,omitempty"` // 0x hex signed tx
 	Error  string `json:"error,omitempty"`
 }
 
@@ -457,8 +483,8 @@ func (s *PendingStore) ExecuteForwarded(ctx context.Context, e *PendingEntry,
 		return nil, fmt.Errorf("mirror forwarded entry: %w", err)
 	}
 
-	txHash, result, execErr := s.executeEntry(ctx, submitted, wallets, provider, ledger)
-	done, err := s.Complete(e.ID, txHash, result, execErr)
+	txHash, result, rawHex, execErr := s.executeEntry(ctx, submitted, wallets, provider, ledger)
+	done, err := s.Complete(e.ID, txHash, result, rawHex, execErr)
 	if err != nil {
 		return nil, err
 	}

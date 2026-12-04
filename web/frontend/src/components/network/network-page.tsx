@@ -16,6 +16,7 @@ import { NodePanel } from "./node-panel"
 import { PairPanel } from "./pair-panel"
 import { PeersPanel } from "./peers-panel"
 import { SavedPeersPanel } from "./saved-peers-panel"
+import { SessionHomePanel } from "./session-home-panel"
 import { SwarmsPanel } from "./swarms-panel"
 import { TasksPanel } from "./tasks-panel"
 import { TopologyPanel } from "./topology-panel"
@@ -102,6 +103,8 @@ export function NetworkPage() {
             onUntrust={(peerID) => untrust.mutate(peerID)}
             onRemove={(peerID) => remove.mutate(peerID)}
           />
+
+          <SessionHomePanel peers={savedPeersQuery.data?.saved_peers ?? []} />
 
           <TasksPanel peers={savedPeersQuery.data?.saved_peers ?? []} />
 

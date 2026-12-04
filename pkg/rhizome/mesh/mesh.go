@@ -1270,6 +1270,7 @@ func (m *Mesh) localCapability() Capability {
 			}
 			if m.cfg.AdvertiseSkills {
 				mf.Skills = in.Skills
+				mf.EvolvedSkills = in.EvolvedSkills
 			}
 			if !agentmanifest.ValidAgentID(mf.AgentID) {
 				continue
