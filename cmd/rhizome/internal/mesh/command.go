@@ -48,6 +48,7 @@ func NewMeshCommand() *cobra.Command {
 		network.NewBlobsCommand(),
 		network.NewEconomyCommand(),
 		network.NewSessionCommand(),
+		network.NewManifestCommand(),
 	)
 
 	return cmd

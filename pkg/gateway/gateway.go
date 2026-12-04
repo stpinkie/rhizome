@@ -755,6 +755,20 @@ func setupAndStartServices(
 		return nil, fmt.Errorf("error registering network activity handler: %w", err)
 	}
 
+	manifestDir := filepath.Join(cfg.WorkspacePath(), "agents")
+	manifestsHandler := newNetworkManifestsHandler(rhizomeMesh, authToken, manifestDir)
+	for _, pattern := range []string{
+		"/network/manifests",
+		"/network/manifests/revoke",
+		"/network/manifests/verify",
+	} {
+		if err = runningServices.ChannelManager.RegisterHTTPHandler(
+			pattern, manifestsHandler,
+		); err != nil {
+			return nil, fmt.Errorf("error registering network manifests handler: %w", err)
+		}
+	}
+
 	if err = runningServices.ChannelManager.RegisterHTTPHandler(
 		"/network/trace",
 		newNetworkTraceHandler(rhizomeMesh, authToken),

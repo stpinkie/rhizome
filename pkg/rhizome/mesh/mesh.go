@@ -1711,6 +1711,71 @@ func (m *Mesh) PeerCapabilities(pid peer.ID) (Capability, bool) {
 	return c, ok
 }
 
+// ReceivedAgentManifests returns the agent manifests held from peers'
+// capability announces (post-verification and lifecycle filtering).
+func (m *Mesh) ReceivedAgentManifests() []agentmanifest.Manifest {
+	m.capsMu.RLock()
+	defer m.capsMu.RUnlock()
+	var out []agentmanifest.Manifest
+	for _, c := range m.caps {
+		out = append(out, c.AgentManifests...)
+	}
+	return out
+}
+
+// ReceivedRevocations returns a copy of the ingested revocation tombstones
+// keyed "<peer>|<agent>".
+func (m *Mesh) ReceivedRevocations() map[string]agentmanifest.Revocation {
+	m.manifestLifecycleMu.Lock()
+	defer m.manifestLifecycleMu.Unlock()
+	out := make(map[string]agentmanifest.Revocation, len(m.agentRevocations))
+	for k, v := range m.agentRevocations {
+		out[k] = v
+	}
+	return out
+}
+
+// CurrentManifestRevision returns the last committed manifest revision for
+// agentID via the installed revision store (0 when none is installed or the
+// agent was never issued).
+func (m *Mesh) CurrentManifestRevision(agentID string) uint64 {
+	m.manifestMu.RLock()
+	store := m.manifestRevisionStore
+	m.manifestMu.RUnlock()
+	if store == nil {
+		return 0
+	}
+	return store.Current(agentID)
+}
+
+// SignManifestRevocation signs a tombstone retiring `revision` of agentID
+// under this node's identity.
+func (m *Mesh) SignManifestRevocation(agentID string, revision uint64) (agentmanifest.Revocation, error) {
+	r := agentmanifest.Revocation{AgentID: agentID, Revision: revision}
+	if err := r.Sign(m.PeerIDString(), m.id.PrivateKey); err != nil {
+		return r, err
+	}
+	return r, nil
+}
+
+// PeerManifestKey resolves a peer id string to the Ed25519 public key used
+// to verify that peer's manifest and revocation signatures.
+func (m *Mesh) PeerManifestKey(peerID string) (ed25519.PublicKey, bool) {
+	pid, err := peer.Decode(peerID)
+	if err != nil {
+		return nil, false
+	}
+	pub := m.host.Peerstore().PubKey(pid)
+	if pub == nil {
+		return nil, false
+	}
+	raw, err := pub.Raw()
+	if err != nil || len(raw) != ed25519.PublicKeySize {
+		return nil, false
+	}
+	return ed25519.PublicKey(raw), true
+}
+
 // peerAllowsUsageReport reports whether the peer's stored capability
 // manifest advertises usage metering (allows.usage_report). Callers only
 // set want_usage when this is true; absent or stale manifests negotiate off.

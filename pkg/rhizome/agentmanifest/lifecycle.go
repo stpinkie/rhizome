@@ -143,21 +143,65 @@ func LoadRevocations(dir string) []Revocation {
 	return out
 }
 
-// deadManifest reports whether m must be dropped given the tombstones and
-// wall clock: expired manifests and manifests at or below a matching
-// tombstone's revision are dead. A tombstone only retires manifests from
-// the same issuer (AgentID + PeerID must both match).
-func deadManifest(m Manifest, revocations []Revocation, now time.Time) bool {
+// Manifest lifecycle states reported to operators and receivers.
+const (
+	StateLive    = "live"
+	StateExpired = "expired"
+	StateRevoked = "revoked"
+)
+
+// ManifestState is a persisted manifest plus its lifecycle classification.
+type ManifestState struct {
+	Manifest
+	State string `json:"state"`
+}
+
+// manifestState classifies m against tombstones and the wall clock.
+func manifestState(m Manifest, revocations []Revocation, now time.Time) string {
 	if m.ExpiresAt != nil && !m.ExpiresAt.After(now) {
-		return true
+		return StateExpired
 	}
 	for i := range revocations {
 		r := &revocations[i]
 		if r.AgentID == m.AgentID && r.PeerID == m.PeerID && r.Revision >= m.Revision {
-			return true
+			return StateRevoked
 		}
 	}
-	return false
+	return StateLive
+}
+
+// LoadAllStates reads every *.manifest.json under dir (skipping
+// *.revoked.json tombstones and invalid files) and classifies each as
+// live, expired, or revoked — unlike LoadAll it keeps dead entries so
+// operators can inspect them.
+func LoadAllStates(dir string) []ManifestState {
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		return nil
+	}
+	revocations := LoadRevocations(dir)
+	now := time.Now()
+	var out []ManifestState
+	for _, e := range entries {
+		if e.IsDir() || filepath.Ext(e.Name()) != ".json" ||
+			strings.HasSuffix(e.Name(), ".revoked.json") {
+			continue
+		}
+		//nolint:gosec // G304: entry names come from ReadDir over the agents dir, filtered to .json.
+		data, err := os.ReadFile(filepath.Join(dir, e.Name()))
+		if err != nil {
+			continue
+		}
+		var m Manifest
+		if err := json.Unmarshal(data, &m); err != nil {
+			continue
+		}
+		out = append(out, ManifestState{
+			Manifest: m,
+			State:    manifestState(m, revocations, now),
+		})
+	}
+	return out
 }
 
 // RevisionEntry is the persisted lifecycle state for one agent's manifests.

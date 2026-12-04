@@ -199,31 +199,12 @@ func (m *Manifest) SaveTo(dir string) error {
 // revocation tombstones (*.revoked.json), and dead manifests (expired or
 // retired by a tombstone in the same directory).
 func LoadAll(dir string) []Manifest {
-	entries, err := os.ReadDir(dir)
-	if err != nil {
-		return nil
-	}
-	revocations := LoadRevocations(dir)
-	now := time.Now()
-	var out []Manifest
-	for _, e := range entries {
-		if e.IsDir() || filepath.Ext(e.Name()) != ".json" ||
-			strings.HasSuffix(e.Name(), ".revoked.json") {
-			continue
+	states := LoadAllStates(dir)
+	out := make([]Manifest, 0, len(states))
+	for _, s := range states {
+		if s.State == StateLive {
+			out = append(out, s.Manifest)
 		}
-		//nolint:gosec // G304: entry names come from ReadDir over the agents dir, filtered to .json.
-		data, err := os.ReadFile(filepath.Join(dir, e.Name()))
-		if err != nil {
-			continue
-		}
-		var m Manifest
-		if err := json.Unmarshal(data, &m); err != nil {
-			continue
-		}
-		if deadManifest(m, revocations, now) {
-			continue
-		}
-		out = append(out, m)
 	}
 	return out
 }
