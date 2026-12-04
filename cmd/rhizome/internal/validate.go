@@ -88,6 +88,23 @@ func ValidateSpendCap(name, s string) error {
 	return nil
 }
 
+// ParseRequireClaims parses repeatable --require-claim k=v flags into a
+// claims map. All-of exact-match semantics; empty input yields nil.
+func ParseRequireClaims(pairs []string) (map[string]string, error) {
+	if len(pairs) == 0 {
+		return nil, nil
+	}
+	out := make(map[string]string, len(pairs))
+	for _, p := range pairs {
+		k, v, ok := strings.Cut(p, "=")
+		if !ok || strings.TrimSpace(k) == "" {
+			return nil, fmt.Errorf("invalid --require-claim %q (want key=value)", p)
+		}
+		out[k] = v
+	}
+	return out, nil
+}
+
 // ValidateScatterStrategy checks that s is a supported fan-out strategy.
 func ValidateScatterStrategy(s string) (string, error) {
 	switch strings.ToLower(s) {

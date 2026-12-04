@@ -26,7 +26,7 @@ func NewScatterCommand() *cobra.Command {
 	var strategy, model, maxCost string
 	var wait, pickTimeout time.Duration
 	var asJSON bool
-	var reqModels, reqSkills []string
+	var reqModels, reqSkills, reqClaims []string
 
 	cmd := &cobra.Command{
 		Use:   "scatter <agent-id> <task>",
@@ -61,8 +61,13 @@ func NewScatterCommand() *cobra.Command {
 				fmt.Fprintf(os.Stderr, "Error: %v\n", err)
 				os.Exit(1)
 			}
+			claims, err := internal.ParseRequireClaims(reqClaims)
+			if err != nil {
+				fmt.Fprintf(os.Stderr, "Error: %v\n", err)
+				os.Exit(1)
+			}
 			task := strings.Join(args[1:], " ")
-			req := mesh.Requirements{Models: reqModels, Skills: reqSkills}
+			req := mesh.Requirements{Models: reqModels, Skills: reqSkills, Claims: claims}
 			runScatter(cmd, agentID, task, model, strategy, n, k, wait, pickTimeout, asJSON, req, maxCost)
 		},
 	}
@@ -81,6 +86,9 @@ func NewScatterCommand() *cobra.Command {
 	cmd.Flags().
 		StringArrayVar(&reqSkills, "require-skill", nil,
 			"Only fan out to peers advertising one of these skills (repeatable; peers need mesh.advertise_skills or mesh.skill_share)")
+	cmd.Flags().
+		StringArrayVar(&reqClaims, "require-claim", nil,
+			"Only fan out to peers whose agent manifest claims satisfy every key=value pair (repeatable, all-of)")
 	cmd.Flags().
 		StringVar(&maxCost, "max-cost", "",
 			"Per-branch spend cap (decimal); peers whose advertised min_charge exceeds min(--max-cost, mesh.economy.max_cost_per_task) are skipped")

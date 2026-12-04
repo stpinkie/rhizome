@@ -30,6 +30,7 @@ import (
 	"github.com/stpinkie/rhizome/pkg/rhizome/agentmanifest"
 	"github.com/stpinkie/rhizome/pkg/rhizome/agentrpc"
 	"github.com/stpinkie/rhizome/pkg/rhizome/agenttask"
+	"github.com/stpinkie/rhizome/pkg/rhizome/attest"
 	"github.com/stpinkie/rhizome/pkg/rhizome/blob"
 	"github.com/stpinkie/rhizome/pkg/rhizome/econ"
 	"github.com/stpinkie/rhizome/pkg/rhizome/identity"
@@ -72,6 +73,11 @@ type Capability struct {
 	// signed by the issuing node's Ed25519 identity. The outer capability
 	// signature covers them; each is also independently verified on receipt.
 	AgentManifests []agentmanifest.Manifest `json:"agent_manifests,omitempty"`
+	// AgentRevocations carries signed revocation tombstones for agent
+	// manifests, emitted alongside the manifests they retire. Emit-when-set
+	// with the same wire-compat posture as AgentManifests: receivers drop
+	// manifests at or below a tombstone's revision.
+	AgentRevocations []agentmanifest.Revocation `json:"agent_revocations,omitempty"`
 	// Role is the node's mesh participation tier ("worker" when set; absent
 	// means "full"). It is emitted only for non-default roles: the signature
 	// covers the re-marshaled manifest, so unconditionally adding a new field
@@ -89,6 +95,11 @@ type Capability struct {
 	// broadcast to every connected peer); the outer signature authenticates
 	// them as issued by PeerID.
 	ModuleAdverts map[string]json.RawMessage `json:"module_adverts,omitempty"`
+	// Attestations carries signed attestation receipts issued by this node
+	// (or relayed receipts it vouches storing). Each is independently
+	// signed; receivers verify against the issuer key and only persist
+	// receipts arriving from trusted peers. Emit-when-set.
+	Attestations []attest.Attestation `json:"attestations,omitempty"`
 	// Economy advertises the node's paired-settlement terms ({unit,
 	// price_sheet, payout?, accepts[]}) when mesh.economy is enabled. Emit-
 	// when-set with the same wire-compat posture as Role/ModuleAdverts:
@@ -225,11 +236,28 @@ type Mesh struct {
 	// persists each signed manifest (e.g. into the synced workspace).
 	manifestSource func() []agentmanifest.Input
 	manifestSink   func(agentmanifest.Manifest)
-	manifestMu     sync.RWMutex
+	// manifestRevisionStore, when set, stamps lifecycle fields
+	// (revision/supersedes/expires_at) on issued manifests.
+	manifestRevisionStore *agentmanifest.RevisionStore
+	// manifestRevocationSource supplies local revocation tombstones to
+	// embed in capability announces (e.g. the synced agents/ directory).
+	manifestRevocationSource func() []agentmanifest.Revocation
+	// attestStore is the bounded local receipt trail (agents/attestations/);
+	// its contents embed into capability announces and inbound receipts
+	// from trusted peers ingest into it.
+	attestStore *attest.Store
+	manifestMu  sync.RWMutex
 	// manifestInvokeMu serializes source/sink invocation: localCapability runs
 	// concurrently (announce loop, caps stream handler) and sinks are not
 	// required to be goroutine-safe — the gateway sink writes manifest files.
 	manifestInvokeMu sync.Mutex
+
+	// agentRevocations records tombstones learned from peers' capability
+	// announces, keyed "<peer>|<agent>"; manifestSeenRev tracks the highest
+	// accepted manifest revision per key for stale-revision drops.
+	agentRevocations    map[string]agentmanifest.Revocation
+	manifestSeenRev     map[string]uint64
+	manifestLifecycleMu sync.Mutex
 
 	// moduleAdvertProvider supplies per-module advert JSON for the signed
 	// capability manifest (the daemon wires the modules.Manager reader).
@@ -327,19 +355,21 @@ func NewMesh(
 		cfg.Economy.Enabled = false
 	}
 	m := &Mesh{
-		node:            node,
-		syncer:          syncer,
-		id:              id,
-		cfg:             cfg,
-		host:            node.Host(),
-		caps:            make(map[peer.ID]Capability),
-		trust:           make(map[peer.ID]bool),
-		runFunc:         runFunc,
-		stop:            make(chan struct{}),
-		replay:          newReplayGuard(cfg.RequestMaxSkew),
-		econSent:        make(map[string]econSentRecord),
-		settleDrive:     make(map[string]bool),
-		overdueNotified: make(map[string]time.Time),
+		node:             node,
+		syncer:           syncer,
+		id:               id,
+		cfg:              cfg,
+		host:             node.Host(),
+		caps:             make(map[peer.ID]Capability),
+		agentRevocations: make(map[string]agentmanifest.Revocation),
+		manifestSeenRev:  make(map[string]uint64),
+		trust:            make(map[peer.ID]bool),
+		runFunc:          runFunc,
+		stop:             make(chan struct{}),
+		replay:           newReplayGuard(cfg.RequestMaxSkew),
+		econSent:         make(map[string]econSentRecord),
+		settleDrive:      make(map[string]bool),
+		overdueNotified:  make(map[string]time.Time),
 	}
 	if economyBuild {
 		m.inflight = econ.OpenInflightJournal(econ.InflightJournalPath(config.GetHome()))
@@ -1257,14 +1287,21 @@ func (m *Mesh) localCapability() Capability {
 	}
 
 	// Sign and embed per-agent identity manifests. Model/skill fields inside
-	// a manifest honor the same advertise flags as the capability itself.
+	// a manifest honor the same advertise flags as the capability itself;
+	// claims honor mesh.advertise_claims, and lifecycle fields
+	// (revision/supersedes/expires_at) are stamped when a revision store is
+	// installed.
 	m.manifestMu.RLock()
 	manifestSource, manifestSink := m.manifestSource, m.manifestSink
+	revisionStore, revocationSource := m.manifestRevisionStore, m.manifestRevocationSource
 	m.manifestMu.RUnlock()
 	if manifestSource != nil {
 		m.manifestInvokeMu.Lock()
 		for _, in := range manifestSource() {
-			mf := agentmanifest.Manifest{AgentID: in.AgentID, Name: in.Name, Persona: in.Persona}
+			mf := agentmanifest.Manifest{
+				AgentID: in.AgentID, Name: in.Name, Persona: in.Persona,
+				ManifestVersion: 1,
+			}
 			if m.cfg.AdvertiseModels {
 				mf.Models = in.Models
 			}
@@ -1272,11 +1309,31 @@ func (m *Mesh) localCapability() Capability {
 				mf.Skills = in.Skills
 				mf.EvolvedSkills = in.EvolvedSkills
 			}
+			if m.cfg.AdvertiseClaims {
+				mf.Claims = in.Claims
+			}
+			var decision agentmanifest.RevisionDecision
+			lifecycle := false
+			if revisionStore != nil {
+				now := time.Now().UTC()
+				mf.IssuedAt = now
+				if m.cfg.ManifestTTL > 0 {
+					expires := now.Add(m.cfg.ManifestTTL)
+					mf.ExpiresAt = &expires
+				}
+				decision = revisionStore.Decide(mf.AgentID, mf.ContentFingerprint())
+				mf.Revision = decision.Revision
+				mf.Supersedes = decision.Supersedes
+				lifecycle = true
+			}
 			if !agentmanifest.ValidAgentID(mf.AgentID) {
 				continue
 			}
 			if err := mf.Sign(m.node.PeerID(), m.id.PrivateKey); err != nil {
 				continue
+			}
+			if lifecycle {
+				revisionStore.Commit(mf.AgentID, decision, mf.Fingerprint())
 			}
 			c.AgentManifests = append(c.AgentManifests, mf)
 			if manifestSink != nil {
@@ -1284,6 +1341,14 @@ func (m *Mesh) localCapability() Capability {
 			}
 		}
 		m.manifestInvokeMu.Unlock()
+	}
+
+	// Embed revocation tombstones so receivers can retire manifests this
+	// node has revoked (Track 161). Emit-when-set like the manifests.
+	if revocationSource != nil {
+		if revocations := revocationSource(); len(revocations) > 0 {
+			c.AgentRevocations = revocations
+		}
 	}
 
 	// Serving modules contribute capability adverts — module-authored JSON
@@ -1296,6 +1361,17 @@ func (m *Mesh) localCapability() Capability {
 		if adverts := advertFn(); len(adverts) > 0 {
 			c.ModuleAdverts = adverts
 			c.Allows["market_serve"] = true
+		}
+	}
+
+	// Embed local attestation receipts (bounded by mesh.attest_max). Receipts
+	// are self-signed; peers re-verify against the issuer key on receipt.
+	m.manifestMu.RLock()
+	attestStore := m.attestStore
+	m.manifestMu.RUnlock()
+	if attestStore != nil {
+		if receipts, err := attestStore.All(); err == nil && len(receipts) > 0 {
+			c.Attestations = receipts
 		}
 	}
 
@@ -1347,8 +1423,10 @@ func (m *Mesh) verifyCapability(from peer.ID, c *Capability) error {
 		if m.cfg.RequireSignedCaps {
 			return fmt.Errorf("unsigned capability manifest from peer %s", from)
 		}
+		m.ingestRevocations(from, c.AgentRevocations)
 		c.AgentManifests = m.filterAgentManifests(from, c.AgentManifests)
 		c.ModuleAdverts = m.filterModuleAdverts(from, c.ModuleAdverts)
+		m.ingestAttestations(from, c.Attestations)
 		return nil
 	}
 
@@ -1379,9 +1457,119 @@ func (m *Mesh) verifyCapability(from peer.ID, c *Capability) error {
 	// Each embedded agent manifest is independently signed; verify against the
 	// sender's key and drop forgeries rather than rejecting the whole manifest.
 	// Runs after the outer signature check since it covers the manifest list.
+	// Revocations ingest first so tombstones in the same announce apply.
+	m.ingestRevocations(from, c.AgentRevocations)
 	c.AgentManifests = m.filterAgentManifests(from, c.AgentManifests)
 	c.ModuleAdverts = m.filterModuleAdverts(from, c.ModuleAdverts)
+	m.ingestAttestations(from, c.Attestations)
 	return nil
+}
+
+// ingestAttestations persists attestation receipts embedded in a capability
+// announce. Receipts are only accepted from trusted peers; each receipt is
+// independently verified against its issuer's key (resolved via the
+// peerstore — typically the announce sender itself). Failures drop with an
+// audit line; they never reject the capability.
+func (m *Mesh) ingestAttestations(from peer.ID, batch []attest.Attestation) {
+	if len(batch) == 0 {
+		return
+	}
+	store := m.AttestStore()
+	if store == nil || !m.isTrusted(from) {
+		if len(batch) > 0 {
+			m.auditMesh(from, "attest", "", "", "dropped", time.Now(),
+				"attestations from untrusted peer or attest disabled")
+		}
+		return
+	}
+	var accepted []attest.Attestation
+	for _, a := range batch {
+		if !a.Kind.Valid() || a.Expired(time.Now().UTC()) {
+			continue
+		}
+		pub, ok := m.attestIssuerKey(a.IssuerPeer)
+		if !ok {
+			m.auditMesh(from, "attest", "", a.ID, "dropped", time.Now(),
+				"unknown issuer key")
+			continue
+		}
+		if err := a.Verify(pub); err != nil {
+			m.auditMesh(from, "attest", "", a.ID, "dropped", time.Now(), err.Error())
+			continue
+		}
+		accepted = append(accepted, a)
+	}
+	if err := store.AppendAll(accepted); err != nil {
+		m.auditMesh(from, "attest", "", "", "error", time.Now(), err.Error())
+	}
+	// Track 166: endorsement receipts seed peer scores — capped, flagged
+	// source:attested, decayed by the existing half-life. The subject must
+	// resolve to a manifest we hold so the endorsed peer is identifiable.
+	for _, a := range accepted {
+		if a.Kind != attest.KindEndorsement {
+			continue
+		}
+		if pid, ok := m.peerForManifestFingerprint(a.Subject); ok && m.scoreStore != nil {
+			m.scoreStore.SeedAttested(pid, a.IssuedAt)
+		}
+	}
+}
+
+// peerForManifestFingerprint resolves a "sha256:" manifest fingerprint to
+// the peer that advertised it.
+func (m *Mesh) peerForManifestFingerprint(fp string) (peer.ID, bool) {
+	for _, mf := range m.ReceivedAgentManifests() {
+		if mf.Fingerprint() == fp {
+			if pid, err := peer.Decode(mf.PeerID); err == nil {
+				return pid, true
+			}
+		}
+	}
+	return "", false
+}
+
+// attestIssuerKey resolves the Ed25519 public key for an attestation
+// issuer through the peerstore — typically the announce sender itself.
+func (m *Mesh) attestIssuerKey(issuer string) (ed25519.PublicKey, bool) {
+	if issuer == "" {
+		return nil, false
+	}
+	return m.PeerManifestKey(issuer)
+}
+
+// manifestLifecycleKey scopes revocation/stale-revision tracking to one
+// issuer's view of one agent.
+func manifestLifecycleKey(peerID, agentID string) string {
+	return peerID + "|" + agentID
+}
+
+// ingestRevocations records authentic revocation tombstones announced by a
+// peer. Each tombstone carries its own signature, so ingest does not depend
+// on the capability's signed/unsigned posture — only on the sender's key.
+func (m *Mesh) ingestRevocations(from peer.ID, revocations []agentmanifest.Revocation) {
+	if len(revocations) == 0 {
+		return
+	}
+	pub := m.host.Peerstore().PubKey(from)
+	if pub == nil {
+		return
+	}
+	raw, err := pub.Raw()
+	if err != nil || len(raw) != ed25519.PublicKeySize {
+		return
+	}
+	for i := range revocations {
+		r := revocations[i]
+		if r.PeerID != from.String() || r.Verify(ed25519.PublicKey(raw)) != nil {
+			continue
+		}
+		key := manifestLifecycleKey(from.String(), r.AgentID)
+		m.manifestLifecycleMu.Lock()
+		if existing, ok := m.agentRevocations[key]; !ok || r.Revision >= existing.Revision {
+			m.agentRevocations[key] = r
+		}
+		m.manifestLifecycleMu.Unlock()
+	}
 }
 
 // filterAgentManifests drops embedded agent manifests whose PeerID does not
@@ -1401,12 +1589,42 @@ func (m *Mesh) filterAgentManifests(from peer.ID, manifests []agentmanifest.Mani
 	}
 	valid := manifests[:0]
 	dropped := 0
+	expired, revoked, stale := 0, 0, 0
+	now := time.Now()
 	for i := range manifests {
 		mf := manifests[i]
 		if mf.PeerID != from.String() || mf.Verify(ed25519.PublicKey(raw)) != nil {
 			dropped++
 			continue
 		}
+		// Lifecycle enforcement (Track 161): expired manifests, manifests
+		// retired by an ingested tombstone, and manifests older than the
+		// highest revision already accepted from this issuer are dropped.
+		// Revision 0 (pre-lifecycle builds) skips the stale check but is
+		// still subject to expiry and revocation.
+		key := manifestLifecycleKey(from.String(), mf.AgentID)
+		if mf.ExpiresAt != nil && !mf.ExpiresAt.After(now) {
+			expired++
+			dropped++
+			continue
+		}
+		m.manifestLifecycleMu.Lock()
+		if tomb, ok := m.agentRevocations[key]; ok && tomb.Revision >= mf.Revision {
+			m.manifestLifecycleMu.Unlock()
+			revoked++
+			dropped++
+			continue
+		}
+		if mf.Revision > 0 && m.manifestSeenRev[key] > mf.Revision {
+			m.manifestLifecycleMu.Unlock()
+			stale++
+			dropped++
+			continue
+		}
+		if mf.Revision > m.manifestSeenRev[key] {
+			m.manifestSeenRev[key] = mf.Revision
+		}
+		m.manifestLifecycleMu.Unlock()
 		valid = append(valid, mf)
 	}
 	if dropped > 0 {
@@ -1414,6 +1632,9 @@ func (m *Mesh) filterAgentManifests(from peer.ID, manifests []agentmanifest.Mani
 			"stage":   "capability.agent_manifest",
 			"error":   fmt.Sprintf("dropped %d invalid agent manifest(s)", dropped),
 			"peer_id": from.String(),
+			"expired": expired,
+			"revoked": revoked,
+			"stale":   stale,
 		})
 	}
 	return valid
@@ -1481,6 +1702,75 @@ func (m *Mesh) SetManifestSink(fn func(agentmanifest.Manifest)) {
 	m.manifestMu.Lock()
 	defer m.manifestMu.Unlock()
 	m.manifestSink = fn
+}
+
+// SetManifestRevisionStore installs the lifecycle store that stamps
+// revision/supersedes/expires_at on issued manifests (Track 161). Passing
+// nil disables lifecycle fields — manifests keep the pre-lifecycle wire
+// shape (revision 0, no expiry).
+func (m *Mesh) SetManifestRevisionStore(store *agentmanifest.RevisionStore) {
+	m.manifestMu.Lock()
+	defer m.manifestMu.Unlock()
+	m.manifestRevisionStore = store
+}
+
+// SetManifestRevocationSource registers a function supplying local
+// revocation tombstones to embed in capability announces (e.g. the synced
+// agents/ directory's *.revoked.json files).
+func (m *Mesh) SetManifestRevocationSource(fn func() []agentmanifest.Revocation) {
+	m.manifestMu.Lock()
+	defer m.manifestMu.Unlock()
+	m.manifestRevocationSource = fn
+}
+
+// SetAttestStore installs the bounded attestation receipt trail. Its
+// contents embed into capability announces; inbound receipts from trusted
+// peers ingest into it. Passing nil disables attestations entirely.
+func (m *Mesh) SetAttestStore(store *attest.Store) {
+	m.manifestMu.Lock()
+	defer m.manifestMu.Unlock()
+	m.attestStore = store
+}
+
+// AttestStore returns the installed receipt trail, or nil.
+func (m *Mesh) AttestStore() *attest.Store {
+	m.manifestMu.RLock()
+	defer m.manifestMu.RUnlock()
+	return m.attestStore
+}
+
+// IssueAttestation signs a with this node's identity, stamps the id, and
+// appends it to the receipt trail. Returns the signed receipt.
+func (m *Mesh) IssueAttestation(a *attest.Attestation) (*attest.Attestation, error) {
+	store := m.AttestStore()
+	if store == nil {
+		return nil, fmt.Errorf("attestations not configured")
+	}
+	if err := a.Sign(m.PeerIDString(), m.id.PrivateKey); err != nil {
+		return nil, err
+	}
+	if err := store.Append(a); err != nil {
+		return nil, err
+	}
+	return a, nil
+}
+
+// Attestations returns the local receipt trail (oldest first).
+func (m *Mesh) Attestations() ([]attest.Attestation, error) {
+	store := m.AttestStore()
+	if store == nil {
+		return nil, fmt.Errorf("attestations not configured")
+	}
+	return store.All()
+}
+
+// Attestation returns one local receipt by id.
+func (m *Mesh) Attestation(id string) (*attest.Attestation, error) {
+	store := m.AttestStore()
+	if store == nil {
+		return nil, fmt.Errorf("attestations not configured")
+	}
+	return store.Get(id)
 }
 
 // SetModuleAdvertProvider sets the function that supplies per-module
@@ -1567,6 +1857,88 @@ func (m *Mesh) PeerCapabilities(pid peer.ID) (Capability, bool) {
 	defer m.capsMu.RUnlock()
 	c, ok := m.caps[pid]
 	return c, ok
+}
+
+// PeerSatisfiesClaims reports whether the peer's advertised agent manifests
+// satisfy every wanted claim pair for agentID ("" / "*" = any manifest).
+// Used by explicit-peer commands (--require-claim) where no PickPeer
+// filtering happens; the error names the unmet pairs for the operator.
+func (m *Mesh) PeerSatisfiesClaims(pid peer.ID, agentID string, want map[string]string) error {
+	if len(want) == 0 {
+		return nil
+	}
+	c, ok := m.PeerCapabilities(pid)
+	if ok && claimsSatisfied(c, agentID, want) {
+		return nil
+	}
+	return fmt.Errorf(
+		"peer %s does not satisfy required claims (missing %v)",
+		pid, closestMissingClaims(c, want))
+}
+
+// ReceivedAgentManifests returns the agent manifests held from peers'
+// capability announces (post-verification and lifecycle filtering).
+func (m *Mesh) ReceivedAgentManifests() []agentmanifest.Manifest {
+	m.capsMu.RLock()
+	defer m.capsMu.RUnlock()
+	var out []agentmanifest.Manifest
+	for _, c := range m.caps {
+		out = append(out, c.AgentManifests...)
+	}
+	return out
+}
+
+// ReceivedRevocations returns a copy of the ingested revocation tombstones
+// keyed "<peer>|<agent>".
+func (m *Mesh) ReceivedRevocations() map[string]agentmanifest.Revocation {
+	m.manifestLifecycleMu.Lock()
+	defer m.manifestLifecycleMu.Unlock()
+	out := make(map[string]agentmanifest.Revocation, len(m.agentRevocations))
+	for k, v := range m.agentRevocations {
+		out[k] = v
+	}
+	return out
+}
+
+// CurrentManifestRevision returns the last committed manifest revision for
+// agentID via the installed revision store (0 when none is installed or the
+// agent was never issued).
+func (m *Mesh) CurrentManifestRevision(agentID string) uint64 {
+	m.manifestMu.RLock()
+	store := m.manifestRevisionStore
+	m.manifestMu.RUnlock()
+	if store == nil {
+		return 0
+	}
+	return store.Current(agentID)
+}
+
+// SignManifestRevocation signs a tombstone retiring `revision` of agentID
+// under this node's identity.
+func (m *Mesh) SignManifestRevocation(agentID string, revision uint64) (agentmanifest.Revocation, error) {
+	r := agentmanifest.Revocation{AgentID: agentID, Revision: revision}
+	if err := r.Sign(m.PeerIDString(), m.id.PrivateKey); err != nil {
+		return r, err
+	}
+	return r, nil
+}
+
+// PeerManifestKey resolves a peer id string to the Ed25519 public key used
+// to verify that peer's manifest and revocation signatures.
+func (m *Mesh) PeerManifestKey(peerID string) (ed25519.PublicKey, bool) {
+	pid, err := peer.Decode(peerID)
+	if err != nil {
+		return nil, false
+	}
+	pub := m.host.Peerstore().PubKey(pid)
+	if pub == nil {
+		return nil, false
+	}
+	raw, err := pub.Raw()
+	if err != nil || len(raw) != ed25519.PublicKeySize {
+		return nil, false
+	}
+	return ed25519.PublicKey(raw), true
 }
 
 // peerAllowsUsageReport reports whether the peer's stored capability
@@ -2124,11 +2496,16 @@ type Requirements struct {
 	// Skills limits picking to peers advertising one of these skills in
 	// either skills or shareable_skills.
 	Skills []string
+	// Claims limits picking to peers whose target-agent manifest claims
+	// satisfy every key=value pair (all-of exact-match, no globs). A peer
+	// advertising no manifest claims for the agent never satisfies a
+	// non-empty Claims requirement.
+	Claims map[string]string
 }
 
 // Empty reports whether the requirements constrain picking at all.
 func (r Requirements) Empty() bool {
-	return len(r.Models) == 0 && len(r.Skills) == 0
+	return len(r.Models) == 0 && len(r.Skills) == 0 && len(r.Claims) == 0
 }
 
 // String renders the constraint for errors and logs.
@@ -2140,7 +2517,69 @@ func (r Requirements) String() string {
 	if len(r.Skills) > 0 {
 		parts = append(parts, fmt.Sprintf("skills=%v", r.Skills))
 	}
+	if len(r.Claims) > 0 {
+		parts = append(parts, fmt.Sprintf("claims=%v", sortedClaims(r.Claims)))
+	}
 	return strings.Join(parts, ", ")
+}
+
+// sortedClaims renders a claims map as sorted key=value pairs for stable
+// error/log output.
+func sortedClaims(claims map[string]string) []string {
+	keys := make([]string, 0, len(claims))
+	for k := range claims {
+		keys = append(keys, k)
+	}
+	sort.Strings(keys)
+	out := make([]string, 0, len(keys))
+	for _, k := range keys {
+		out = append(out, k+"="+claims[k])
+	}
+	return out
+}
+
+// claimsSatisfied reports whether the capability's agent manifests include
+// one for agentID (or any manifest when agentID is empty/"*") whose claims
+// satisfy every wanted key=value pair. Absence never satisfies: a peer
+// advertising no claims for the agent fails a non-empty requirement.
+func claimsSatisfied(c Capability, agentID string, want map[string]string) bool {
+	if len(want) == 0 {
+		return true
+	}
+	for i := range c.AgentManifests {
+		mf := &c.AgentManifests[i]
+		if agentID != "" && agentID != "*" && mf.AgentID != agentID {
+			continue
+		}
+		if manifestClaimsSatisfy(mf.Claims, want) {
+			return true
+		}
+	}
+	return false
+}
+
+// manifestClaimsSatisfy is the all-of exact-match predicate shared by
+// outbound peer picking and inbound ACL admission.
+func manifestClaimsSatisfy(have, want map[string]string) bool {
+	for k, v := range want {
+		if have[k] != v {
+			return false
+		}
+	}
+	return true
+}
+
+// missingClaims lists the wanted key=value pairs absent from have — the
+// audit/error detail for a claim_mismatch rejection.
+func missingClaims(have, want map[string]string) []string {
+	var out []string
+	for _, kv := range sortedClaims(want) {
+		k := strings.SplitN(kv, "=", 2)[0]
+		if have[k] != want[k] {
+			out = append(out, kv)
+		}
+	}
+	return out
 }
 
 // reqSuffix renders a " satisfying requirements (…)" clause for
@@ -2346,6 +2785,9 @@ func capabilityServes(c Capability, agentID, op string, req Requirements) bool {
 		!slicesOverlap(req.Skills, c.ShareableSkills) {
 		return false
 	}
+	if len(req.Claims) > 0 && !claimsSatisfied(c, agentID, req.Claims) {
+		return false
+	}
 	if agentID == "" {
 		return true
 	}
@@ -2391,6 +2833,60 @@ func (m *Mesh) verifyRequest(from peer.ID, req agentrpc.Request) error {
 	}
 	if !ok {
 		return fmt.Errorf("invalid request signature from peer %s", from)
+	}
+	if m.cfg.RequireInferenceToken {
+		if err := m.checkInferenceToken(from, req); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// MintCallToken issues an InferenceToken grant under this node's identity
+// for peers that enforce mesh.require_inference_token. The caller embeds
+// the JSON on agentrpc.Request.InferenceToken.
+func (m *Mesh) MintCallToken(
+	subject, model string, maxTokens int, ttl time.Duration,
+) (*InferenceToken, error) {
+	return MintInferenceToken(m.id.PrivateKey, m.node.ID(), subject, model, maxTokens, ttl)
+}
+
+// checkInferenceToken enforces mesh.require_inference_token: the request
+// must carry a signed InferenceToken grant from a trusted issuer covering
+// the requested model, with a subject naming this request's agent or the
+// calling peer. Token nonces are bounded by expiry — the request's own
+// nonce/timestamp replay guard still applies independently.
+func (m *Mesh) checkInferenceToken(from peer.ID, req agentrpc.Request) error {
+	if len(req.InferenceToken) == 0 {
+		return fmt.Errorf("inference_token: request carries no capability token")
+	}
+	var tok InferenceToken
+	if err := json.Unmarshal(req.InferenceToken, &tok); err != nil {
+		return fmt.Errorf("inference_token: decode: %v", err)
+	}
+	issuer, err := peer.Decode(tok.Issuer)
+	if err != nil {
+		return fmt.Errorf("inference_token: bad issuer %q", tok.Issuer)
+	}
+	if !m.isTrusted(issuer) {
+		return fmt.Errorf("inference_token: untrusted issuer %s", tok.Issuer)
+	}
+	pub, ok := m.PeerManifestKey(tok.Issuer)
+	if !ok {
+		return fmt.Errorf("inference_token: no key for issuer %s", tok.Issuer)
+	}
+	if err := tok.Verify(pub, time.Now()); err != nil {
+		return fmt.Errorf("inference_token: %w", err)
+	}
+	if tok.Subject != "" && tok.Subject != req.TargetAgentID && tok.Subject != from.String() {
+		return fmt.Errorf(
+			"inference_token: subject %q does not cover agent %q",
+			tok.Subject, req.TargetAgentID)
+	}
+	if !tok.AuthorizeModel(req.Model) {
+		return fmt.Errorf(
+			"inference_token: model %q not covered by token for %q",
+			req.Model, tok.Model)
 	}
 	return nil
 }

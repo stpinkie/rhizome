@@ -54,6 +54,7 @@ import (
 	"github.com/stpinkie/rhizome/pkg/providers"
 	"github.com/stpinkie/rhizome/pkg/rhizome/agentmanifest"
 	"github.com/stpinkie/rhizome/pkg/rhizome/agentrpc"
+	"github.com/stpinkie/rhizome/pkg/rhizome/attest"
 	"github.com/stpinkie/rhizome/pkg/rhizome/mesh"
 	"github.com/stpinkie/rhizome/pkg/skills"
 	"github.com/stpinkie/rhizome/pkg/state"
@@ -272,12 +273,34 @@ func RunWithMesh(
 		// Per-agent identity manifests (AIEOS-style): signed by the node key,
 		// embedded into capability announcements, and persisted under
 		// <workspace>/agents/ so they sync to peers alongside other state.
+		// Revision counters live outside the synced workspace — manifests
+		// and tombstones sync, counters must not.
+		manifestDir := filepath.Join(cfg.WorkspacePath(), "agents")
+		revisionStore := agentmanifest.NewRevisionStore(
+			filepath.Join(config.GetHome(), "agent-manifest-revisions.json"))
 		rhizomeMesh.SetAgentManifestSource(func() []agentmanifest.Input {
 			registry := agentLoop.GetRegistry()
 			var out []agentmanifest.Input
+			// Revoked agents are not re-announced: the tombstone file is the
+			// durable record and receivers drop manifests at or below its
+			// revision. Removing the tombstone un-revokes on the next emit.
+			revocations := agentmanifest.LoadRevocations(manifestDir)
+			ourPeer := rhizomeMesh.PeerIDString()
 			for _, id := range registry.ListAgentIDs() {
 				inst, ok := registry.GetAgent(id)
 				if !ok || inst == nil {
+					continue
+				}
+				revoked := false
+				for i := range revocations {
+					r := &revocations[i]
+					if r.AgentID == id && r.PeerID == ourPeer &&
+						r.Revision >= revisionStore.Current(id) {
+						revoked = true
+						break
+					}
+				}
+				if revoked {
 					continue
 				}
 				in := agentmanifest.Input{
@@ -285,6 +308,7 @@ func RunWithMesh(
 					Name:    inst.Name,
 					Models:  append([]string{inst.Model}, inst.Fallbacks...),
 					Skills:  append([]string(nil), inst.SkillsFilter...),
+					Claims:  manifestClaims(cfg, inst),
 				}
 				// Evolved-skill summary: count + digest only — peers learn
 				// that evolution produced skills, never which ones.
@@ -300,7 +324,6 @@ func RunWithMesh(
 			}
 			return out
 		})
-		manifestDir := filepath.Join(cfg.WorkspacePath(), "agents")
 		rhizomeMesh.SetManifestSink(func(mf agentmanifest.Manifest) {
 			if err := mf.SaveTo(manifestDir); err != nil {
 				logger.WarnCF("mesh", "failed to persist agent manifest", map[string]any{
@@ -309,6 +332,14 @@ func RunWithMesh(
 				})
 			}
 		})
+		rhizomeMesh.SetManifestRevisionStore(revisionStore)
+		rhizomeMesh.SetManifestRevocationSource(func() []agentmanifest.Revocation {
+			return agentmanifest.LoadRevocations(manifestDir)
+		})
+		// Attestation receipts (Track 165): bounded JSONL trail under the
+		// synced agents/ dir; contents ride capability announces.
+		rhizomeMesh.SetAttestStore(attest.NewStore(
+			filepath.Join(manifestDir, "attestations"), cfg.Mesh.AttestMax))
 		// The media store lets the mesh register fetched attachments and
 		// resolve result artifacts for remote tasks.
 		rhizomeMesh.SetMediaStore(mediaStore)
@@ -729,6 +760,34 @@ func setupAndStartServices(
 		return nil, fmt.Errorf("error registering network activity handler: %w", err)
 	}
 
+	manifestDir := filepath.Join(cfg.WorkspacePath(), "agents")
+	manifestsHandler := newNetworkManifestsHandler(rhizomeMesh, authToken, manifestDir)
+	for _, pattern := range []string{
+		"/network/manifests",
+		"/network/manifests/revoke",
+		"/network/manifests/verify",
+	} {
+		if err = runningServices.ChannelManager.RegisterHTTPHandler(
+			pattern, manifestsHandler,
+		); err != nil {
+			return nil, fmt.Errorf("error registering network manifests handler: %w", err)
+		}
+	}
+
+	attestHandler := newNetworkAttestHandler(rhizomeMesh, authToken)
+	for _, pattern := range []string{
+		"/network/attest",
+		"/network/attest/show",
+		"/network/attest/verify",
+		"/network/attest/endorse",
+	} {
+		if err = runningServices.ChannelManager.RegisterHTTPHandler(
+			pattern, attestHandler,
+		); err != nil {
+			return nil, fmt.Errorf("error registering network attest handler: %w", err)
+		}
+	}
+
 	if err = runningServices.ChannelManager.RegisterHTTPHandler(
 		"/network/trace",
 		newNetworkTraceHandler(rhizomeMesh, authToken),
@@ -807,7 +866,7 @@ func setupAndStartServices(
 		}
 	}
 
-	evolutionHdl := newEvolutionHandler(agentLoop, cfg, authToken)
+	evolutionHdl := newEvolutionHandler(agentLoop, cfg, authToken, rhizomeMesh)
 	for _, path := range []string{"/evolution", "/evolution/"} {
 		if err = runningServices.ChannelManager.RegisterHTTPHandler(path, evolutionHdl); err != nil {
 			return nil, fmt.Errorf("error registering evolution handler %s: %w", path, err)

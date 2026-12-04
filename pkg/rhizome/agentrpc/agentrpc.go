@@ -56,6 +56,11 @@ type Request struct {
 	// advertises economy — unnegotiated requests stay byte-identical to
 	// pre-economy encodings. Signed inside the existing envelope.
 	Econ *econ.Terms `json:"econ,omitempty"`
+	// InferenceToken carries a signed per-inference capability grant
+	// (mesh.InferenceToken JSON) when the callee requires one
+	// (mesh.require_inference_token). Covered by Signature like every
+	// other field; absent on pre-token peers.
+	InferenceToken json.RawMessage `json:"inference_token,omitempty"`
 }
 
 // ToolRef is a lightweight reference to a tool capability advertised by a peer.

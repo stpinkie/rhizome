@@ -115,11 +115,26 @@ type MeshConfig struct {
 	// relay_service, and nat_service off for a smaller footprint. The role
 	// wins over those individual settings — ApplyRoleOverrides reports the
 	// contradictions so callers can warn at startup.
-	Role                 string        `json:"role,omitempty"`
-	TrustedPeers         []string      `json:"trusted_peers,omitempty"`
-	BootstrapPeers       []string      `json:"bootstrap_peers,omitempty"`
-	AdvertiseModels      bool          `json:"advertise_models,omitempty"`
-	AdvertiseSkills      bool          `json:"advertise_skills,omitempty"`
+	Role            string   `json:"role,omitempty"`
+	TrustedPeers    []string `json:"trusted_peers,omitempty"`
+	BootstrapPeers  []string `json:"bootstrap_peers,omitempty"`
+	AdvertiseModels bool     `json:"advertise_models,omitempty"`
+	AdvertiseSkills bool     `json:"advertise_skills,omitempty"`
+	// AdvertiseClaims gates the claims map embedded in per-agent identity
+	// manifests (posture assertions: tools/sandbox/evolution/policy_digest).
+	// Defaults to true — claims are the point of the manifest; the flag
+	// exists for minimal-footprint nodes. Not omitempty so an explicit
+	// false survives config write-back.
+	AdvertiseClaims bool `json:"advertise_claims"`
+	// ManifestTTL bounds how long a receiver treats an issued agent
+	// manifest as live; manifests re-announce on each capability emit, so
+	// the TTL bounds issuer silence rather than liveness. 0 disables
+	// expiry (non-expiring manifests). Defaults to 24h.
+	ManifestTTL time.Duration `json:"manifest_ttl,omitempty"`
+	// AttestMax bounds the attestation receipt trail
+	// (agents/attestations/attestations.jsonl): expired receipts evict
+	// first, then oldest. 0 means unbounded. Defaults to 512.
+	AttestMax            int           `json:"attest_max,omitempty"`
 	DHTEnabled           bool          `json:"dht_enabled,omitempty"`
 	DHTServer            bool          `json:"dht_server,omitempty"`
 	DHTRendezvous        string        `json:"dht_rendezvous,omitempty"`
@@ -202,6 +217,11 @@ type MeshConfig struct {
 	// peers (a mesh.cap.unsigned event is emitted either way). Not omitempty
 	// so an explicit false survives config write-back.
 	RequireSignedCaps bool `json:"require_signed_caps"`
+	// RequireInferenceToken rejects inbound remote agent requests that do
+	// not carry a valid signed InferenceToken grant from a trusted issuer
+	// (mesh.inference_token enforcement, A3 depth). Default off — opt-in
+	// per node.
+	RequireInferenceToken bool `json:"require_inference_token,omitempty"`
 
 	// BlobEnabled serves the /rhizome/blob/1.0.0 transfer protocol so remote
 	// tasks can carry attachments and return artifacts. Defaults to true when
@@ -402,6 +422,13 @@ type MeshACLRule struct {
 	// once. 0 means "no per-peer cap" (the global cap still applies);
 	// negative exempts the peer from capacity checks entirely.
 	MaxConcurrent int `json:"max_concurrent,omitempty"`
+	// RequireClaims gates inbound remote calls on the *caller's* advertised
+	// posture: every key=value pair must appear in at least one of the
+	// calling peer's agent-manifest claims (all-of exact-match, no globs).
+	// A peer advertising no satisfying manifest is rejected with the
+	// "claim_mismatch:" class so callers fail over. Empty means no claim
+	// admission check.
+	RequireClaims map[string]string `json:"require_claims,omitempty"`
 }
 
 func (m *MeshConfig) MarshalJSON() ([]byte, error) {
@@ -413,6 +440,7 @@ func (m *MeshConfig) MarshalJSON() ([]byte, error) {
 		RequestMaxSkew       string `json:"request_max_skew,omitempty"`
 		BlobTTL              string `json:"blob_ttl,omitempty"`
 		ScoreHalfLife        string `json:"score_half_life,omitempty"`
+		ManifestTTL          string `json:"manifest_ttl,omitempty"`
 	}{
 		Alias:                (*Alias)(m),
 		RemoteTimeout:        m.RemoteTimeout.String(),
@@ -420,6 +448,7 @@ func (m *MeshConfig) MarshalJSON() ([]byte, error) {
 		RequestMaxSkew:       m.RequestMaxSkew.String(),
 		BlobTTL:              m.BlobTTL.String(),
 		ScoreHalfLife:        m.ScoreHalfLife.String(),
+		ManifestTTL:          m.ManifestTTL.String(),
 	})
 }
 
@@ -432,6 +461,7 @@ func (m *MeshConfig) UnmarshalJSON(data []byte) error {
 		RequestMaxSkew       string `json:"request_max_skew,omitempty"`
 		BlobTTL              string `json:"blob_ttl,omitempty"`
 		ScoreHalfLife        string `json:"score_half_life,omitempty"`
+		ManifestTTL          string `json:"manifest_ttl,omitempty"`
 	}{
 		Alias: (*Alias)(m),
 	}
@@ -472,6 +502,13 @@ func (m *MeshConfig) UnmarshalJSON(data []byte) error {
 			return err
 		}
 		m.ScoreHalfLife = d
+	}
+	if aux.ManifestTTL != "" {
+		d, err := time.ParseDuration(aux.ManifestTTL)
+		if err != nil {
+			return err
+		}
+		m.ManifestTTL = d
 	}
 	return nil
 }
@@ -2349,6 +2386,12 @@ type Web3SigningConfig struct {
 	ChainIDs []uint64 `json:"chain_ids,omitempty" yaml:"-"`
 	// ApprovalTimeoutSeconds bounds pending approvals (0 → default 15m).
 	ApprovalTimeoutSeconds int `json:"approval_timeout_seconds,omitempty" yaml:"-"`
+	// VerifyStateProofs makes web3_send_status additionally fetch an
+	// eth_getProof account proof for the send's `to` address at the
+	// receipt block and verify it against that block's stateRoot — an
+	// opt-in self-consistency check on the RPC's claimed state (not
+	// canonicality without a light client). Default off.
+	VerifyStateProofs bool `json:"verify_state_proofs,omitempty" yaml:"-"`
 }
 
 // GetApprovalTimeout returns the configured approval TTL or the default.

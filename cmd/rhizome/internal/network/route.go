@@ -25,7 +25,7 @@ func NewRouteCommand() *cobra.Command {
 	var wait time.Duration
 	var pickTimeout time.Duration
 	var attaches []string
-	var reqModels, reqSkills []string
+	var reqModels, reqSkills, reqClaims []string
 	var maxCost string
 
 	cmd := &cobra.Command{
@@ -45,8 +45,13 @@ func NewRouteCommand() *cobra.Command {
 				fmt.Fprintf(os.Stderr, "Error: %v\n", err)
 				os.Exit(1)
 			}
+			claims, err := internal.ParseRequireClaims(reqClaims)
+			if err != nil {
+				fmt.Fprintf(os.Stderr, "Error: %v\n", err)
+				os.Exit(1)
+			}
 			task := strings.Join(args[1:], " ")
-			req := mesh.Requirements{Models: reqModels, Skills: reqSkills}
+			req := mesh.Requirements{Models: reqModels, Skills: reqSkills, Claims: claims}
 			runRoute(cmd, agentID, task, syncCall, wait, pickTimeout, attaches, req, maxCost)
 		},
 	}
@@ -62,6 +67,9 @@ func NewRouteCommand() *cobra.Command {
 	cmd.Flags().
 		StringArrayVar(&reqSkills, "require-skill", nil,
 			"Only pick peers advertising one of these skills (repeatable; peers need mesh.advertise_skills or mesh.skill_share)")
+	cmd.Flags().
+		StringArrayVar(&reqClaims, "require-claim", nil,
+			"Only pick peers whose agent manifest claims satisfy every key=value pair (repeatable, all-of)")
 	cmd.Flags().
 		StringVar(&maxCost, "max-cost", "",
 			"Per-task spend cap (decimal); peers whose advertised min_charge exceeds min(--max-cost, mesh.economy.max_cost_per_task) are skipped")

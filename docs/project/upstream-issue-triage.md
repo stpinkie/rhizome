@@ -11,6 +11,63 @@ Issue numbers below refer to `sipeed/picoclaw` issues. Links of the form
 `stpinkie/rhizome/issues/NNN` in `ROADMAP.md` are rebrand-rewrites of these
 upstream numbers and do not resolve to a live Rhizome tracker.
 
+## v0.19.0 Track 159 sweep (2026-12-04)
+
+**Sync point**: upstream `main` tip is still `bbf6893c` (2026-08-19) —
+`git rev-list bbf6893c..upstream/main` returns 0 and `upstream/main` is an
+ancestor of `main`. **No new upstream commits to cherry-pick**; upstream
+merges remain dormant (latest merged PR is still #3286, 2026-07-23).
+
+**Picked**: none — nothing to pick.
+
+**New issues filed since the last sweep** (2026-10-07 → 2026-12-04):
+
+| Item | What | Verdict |
+|---|---|---|
+| Issue #3480 | Guards cover less than docs suggest: MCP tools ignore `restrict_to_workspace`; isolation doesn't wrap `edit_file`/`append_file`; exec deny patterns match raw text so `t'o'uch` bypasses `\btouch\b` | **Applies — security** — verified same code paths: `MCPTool.Execute` passes model args to `CallTool` unchanged (`pkg/tools/integration/mcp_tool.go`); deny patterns match the raw command before shell processing (`pkg/tools/shell.go` `guardCommand`); file tools run in-process outside `pkg/isolation`. Partial mitigation: Rhizome's `extractAllowedPathRoot`/`isWithinAllowedRoot` hardening narrows the unanchored-regex allow-path case. Port candidate for a security track |
+| Issue #3479 | Workspace/path checks can be left: allow-path siblings, symlinked dir + not-yet-existing target, dir-swap race, `.git` pointer | **Applies — security (partial)** — `resolvePathAgainstExistingAncestor` + allowed-root prefix matching mitigate the sibling-regex case; the `EvalSymlinks`-error-ignored path in `pkg/tools/shell.go` and the swap race remain open. Verify each repro against our tree before fixing |
+| Issue #3477 | Telegram attachment download bypasses `settings.proxy` (direct connect, hangs where only a proxy reaches Telegram) | **Applies** — verified: `downloadFileWithInfo` calls `utils.DownloadFile` without `ProxyURL`; the proxy only reaches the telego client (`pkg/channels/telegram/telegram.go`). Small fix — pass the configured proxy into `DownloadOptions` |
+| Issue #3472 | QQ channel fails 11241 "Authorization header format error" — botgo v0.2.1 + resty v2.17.1 mismatch (botgo expects resty v2.6.0 semantics) | **Applies** — `go.mod` carries the same combo (`botgo v0.2.1`, `resty/v2 v2.17.1` indirect); `pkg/channels/qq` inherited. Fix is dependency-level (resty pin/downgrade or botgo bump) — fold into next dep refresh |
+| Issue #3481 | Feature: exact-name calls to deferred MCP tools | **Verify** — deferred-tool concept needs checking against our MCP surface |
+| Issue #3470 / PR #3471 | Feature: LLMTR OpenAI-compatible provider | Deferred — feature, sign-off batch |
+| Issue #3484 | Feature: AI/ML API as named OpenAI-compatible provider | Deferred — feature |
+| Issue #3475 | Web chat typing lag/stutter | **Verify** — our chat path diverged (WebSocket); low priority |
+| Issue #3445 | Smart routing can burn tokens on lightweight models (closed upstream 2026-11-03) | Closed upstream — check whether a fix shipped; our routing code diverged |
+
+**Closed issues since the last sweep** (spot-checked against our tree):
+
+| Item | What | Verdict |
+|---|---|---|
+| Issue #3423 / PR #3442 | Cron `lastStatus` always `ok` even on failure | **Already shipped here** — `pkg/cron/service.go` sets `LastStatus = "error"` + `LastError` on failure |
+| Issue #3456 | Failed approval-hook re-init during reload leaves tools ungated | **Verify** — `pkg/agent/hooks.go` reload path is inherited; security-relevant, check before next release |
+| Issue #3422 | Telegram long-poll HTTP client has no timeouts | **Verify** — telegram channel inherited; check our client timeouts |
+| Issue #3426 / PR #3443 | Telegram MarkdownV2 doesn't escape link labels/blockquote | **Verify** — same channel code; small fix if unported |
+| Issue #3468 | MCP init failure hangs the agent loop | **Verify** — MCP surface shared; check our init path |
+| Issues #3462, #3461, #3453, #3439, #3449, #3451, #3450, #3420, #3427 | Skills install dedup, gateway start via web, hot-reload notice, launcher `-public` crash loop, Android/API-19 items, Plazmi proposal | Closed upstream — spot-check only if symptoms recur; web/launcher halves diverged post-fork |
+
+**New open PRs since the last sweep**:
+
+| Item | What | Verdict |
+|---|---|---|
+| PR #3483 | `fix(web)`: keep DuckDuckGo snippets with their results | **Port candidate** — `pkg/tools/integration/web.go` carries the same DDG scrape loop; small, self-contained |
+| PR #3482 | `fix(telegram)`: stop orphaned feedback, honor flood cooldowns | **Watch/port candidate** — touches `pkg/channels/telegram` + shared `pkg/channels` files we share; check divergence before porting |
+| PR #3476 | `fix(web)`: isolate chat draft updates from message rendering | **Verify** — web frontend diverged; check if our chat-composer has the same render coupling |
+| PR #3478 | `fix(i18n)`: pt-BR device-code labels | Not applicable — upstream i18n files diverged |
+| PR #3473 / #3474 | Dependabot: aws-sdk-go-v2, azcore bumps | Evaluate with next dependency refresh |
+
+**Watch list** (carried, statuses re-verified this sweep):
+
+| Item | State 2026-12-04 |
+|---|---|
+| PR #3381 (OpenAI → Responses API) | Still **open**, unmerged — keep waiting; an unmerged wire-protocol switch stays unportable |
+| `dingtalk-stream-sdk-go` fix for #3382 | Still **blocked** — restore posture unchanged |
+| PR #3412 (turn-failure notice) | Still **open** — ported adapted in Track 112; drop from watch if upstream merges |
+| PR #3410 (steering-queue feedback) | Still **open** — held pending upstream merge |
+| PR #3371 (opencode-go) | Still open — ported adapted in Track 108; keep watching for follow-ups |
+| Feature-PR sign-off batch | #3370 (Keenable), #3259, #3222 (deltachat), #1951 still open; add #3470/#3471 (LLMTR), #3484 (AI/ML API); #3354/#3368/#3393/#3396 dispositions carry from Track 148 |
+| Issues #3394/#3407/#3408 | Still open — Verify verdicts carry |
+| New watch entries | #3480, #3479 (security — port candidates), #3477 (small applicable fix), #3472 (dep-level fix), #3456 (security verify) |
+
 ## v0.17.0 Track 137 sweep (2026-10-07)
 
 **Sync point**: upstream `main` tip is still `bbf6893c` (2026-08-19) —

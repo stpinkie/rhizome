@@ -7,6 +7,7 @@ package web3
 
 import (
 	"bytes"
+	"context"
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
@@ -338,4 +339,74 @@ func VerifyAccountProof(stateRoot []byte, addrHex string, proofHex []string) ([]
 		return nil, err
 	}
 	return VerifyStateProof(stateRoot, path, proofHex)
+}
+
+// RPCProofCall is the minimal JSON-RPC call shape the verifier needs —
+// satisfied by *Provider.Call and test fakes.
+type RPCProofCall func(ctx context.Context, method string, params []any) (json.RawMessage, error)
+
+// ProofVerification is the outcome of VerifyAccountProofAt.
+type ProofVerification struct {
+	Proof *ProofResult
+	// StateRoot is the block header root the proof verified against.
+	StateRoot string `json:"state_root"`
+	// BlockTag echoes the tag/number the proof was fetched at.
+	BlockTag string `json:"block_tag"`
+	// AccountRLP is the verified account's raw RLP value bytes (hex).
+	AccountRLP string `json:"account_rlp"`
+}
+
+// VerifyAccountProofAt performs the full eth_getProof check against a
+// live endpoint: fetch the proof at blockTag, fetch that block's header
+// for its stateRoot, and verify the account path hashes to it. This is
+// the honest light-client-grade check available without a beacon light
+// client — it proves the RPC's claimed state is self-consistent at the
+// requested block, not that the block is canonical.
+func VerifyAccountProofAt(
+	ctx context.Context,
+	call RPCProofCall,
+	addrHex, blockTag string,
+) (*ProofVerification, error) {
+	addrHex = strings.ToLower(strings.TrimSpace(addrHex))
+	if !strings.HasPrefix(addrHex, "0x") {
+		addrHex = "0x" + addrHex
+	}
+	if blockTag == "" {
+		blockTag = "latest"
+	}
+
+	proofRaw, err := call(ctx, "eth_getProof", []any{addrHex, []string{}, blockTag})
+	if err != nil {
+		return nil, fmt.Errorf("eth_getProof: %w", err)
+	}
+	proof, err := DecodeProof(proofRaw)
+	if err != nil {
+		return nil, err
+	}
+
+	headerRaw, err := call(ctx, "eth_getBlockByNumber", []any{blockTag, false})
+	if err != nil {
+		return nil, fmt.Errorf("eth_getBlockByNumber: %w", err)
+	}
+	var header struct {
+		StateRoot string `json:"stateRoot"`
+	}
+	if err := json.Unmarshal(headerRaw, &header); err != nil || header.StateRoot == "" {
+		return nil, fmt.Errorf("eth_getBlockByNumber: missing stateRoot")
+	}
+	stateRoot, err := hex.DecodeString(strings.TrimPrefix(header.StateRoot, "0x"))
+	if err != nil || len(stateRoot) != 32 {
+		return nil, fmt.Errorf("eth_getBlockByNumber: bad stateRoot %q", header.StateRoot)
+	}
+
+	accountRLP, err := VerifyAccountProof(stateRoot, addrHex, proof.AccountProof)
+	if err != nil {
+		return nil, fmt.Errorf("account proof verification failed: %w", err)
+	}
+	return &ProofVerification{
+		Proof:      proof,
+		StateRoot:  header.StateRoot,
+		BlockTag:   blockTag,
+		AccountRLP: "0x" + hex.EncodeToString(accountRLP),
+	}, nil
 }

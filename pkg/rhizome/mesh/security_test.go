@@ -15,6 +15,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/stpinkie/rhizome/pkg/config"
+	"github.com/stpinkie/rhizome/pkg/rhizome/agentmanifest"
 	"github.com/stpinkie/rhizome/pkg/rhizome/agentrpc"
 	"github.com/stpinkie/rhizome/pkg/rhizome/identity"
 	"github.com/stpinkie/rhizome/pkg/rhizome/network"
@@ -192,6 +193,56 @@ func TestMeshACLDeniesAgent(t *testing.T) {
 	// Spawn still falls back to the global flag (unset → denied).
 	err = f.meshB.checkRemoteAllowed(f.nodeA.ID(), "spawn", "")
 	require.Error(t, err)
+}
+
+func TestMeshACLRequireClaims(t *testing.T) {
+	f := newSecurityMeshFixture(t, config.MeshConfig{
+		Enabled: true, AllowRemoteDelegate: true, RemoteTimeout: 30 * time.Second,
+		ACL: []config.MeshACLRule{{
+			PeerID: "", // filled below
+			RequireClaims: map[string]string{
+				"sandbox": "sandbox-exec",
+			},
+		}},
+	})
+	f.meshB.cfg.ACL[0].PeerID = f.nodeA.ID().String()
+
+	setCallerClaims := func(claims map[string]string) {
+		f.meshB.capsMu.Lock()
+		defer f.meshB.capsMu.Unlock()
+		f.meshB.caps[f.nodeA.ID()] = Capability{
+			AgentManifests: []agentmanifest.Manifest{{
+				AgentID: "main",
+				Claims:  claims,
+			}},
+		}
+	}
+
+	// Caller advertises no capability/manifests → claim_mismatch naming
+	// the unmet pair.
+	err := f.meshB.checkRemoteAllowed(f.nodeA.ID(), "delegate", "main")
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "claim_mismatch")
+	assert.Contains(t, err.Error(), "sandbox=sandbox-exec")
+
+	// Wrong posture value still mismatches.
+	setCallerClaims(map[string]string{"sandbox": "none"})
+	err = f.meshB.checkRemoteAllowed(f.nodeA.ID(), "delegate", "main")
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "claim_mismatch")
+
+	// Satisfying posture admits; extra claims on the manifest are fine.
+	setCallerClaims(map[string]string{
+		"sandbox": "sandbox-exec",
+		"tools":   "fs,web",
+	})
+	require.NoError(t, f.meshB.checkRemoteAllowed(f.nodeA.ID(), "delegate", "main"))
+
+	// A manifest with no claims at all fails closed.
+	setCallerClaims(nil)
+	err = f.meshB.checkRemoteAllowed(f.nodeA.ID(), "delegate", "main")
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "claim_mismatch")
 }
 
 func TestMeshRateLimited(t *testing.T) {

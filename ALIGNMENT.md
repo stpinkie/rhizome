@@ -185,7 +185,8 @@ contiguous chains. `mesh.lease.enabled` defaults **off**.
 - Shared blackboard. **[EXISTS]** — `pkg/rhizome/blackboard` (v0.9.0).
 - Signed agent manifests (AIEOS artifact). **[EXISTS]** —
   `pkg/rhizome/agentmanifest` (v0.9.0 Track 58); claims/lifecycle/
-  attestation depth planned v0.19.0 Tracks 159–169.
+  attestation depth shipped v0.19.0 Tracks 159–167 (168 cut, 169
+  release pending); spec at `docs/specs/agent-manifest.md`.
 - Trust pairing, task protocols, peer adverts. **[EXISTS]** —
   `pkg/rhizome/{pair,agenttask,agentrpc,peeradverts}` over
   `/rhizome/{pair,agent-task,agent,skill}/1.0.0`.

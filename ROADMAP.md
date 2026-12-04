@@ -104,3 +104,15 @@ mesh sharing with manifest summaries, and a first-cut web review panel.
 Operator docs: `docs/guides/evolution.md`,
 `docs/operations/evolution-review.md`; release notes
 `docs/release-notes/v0.18.0.md`.
+
+## v0.19.0 — AIEOS depth — **IN PROGRESS** (Tracks 159–167; 168 cut; 169 pending release)
+
+Signed agent-manifest depth: posture `claims` (tools/sandbox/evolution/
+policy_digest) from real config, receiver-enforced lifecycle (monotonic
+revision, `mesh.manifest_ttl`, revocation tombstones), `mesh manifest`
+verbs with `agent@peer` addressing, claim-gated dispatch
+(`--require-claim`, `acl[].require_claims` → `claim_mismatch`), signed
+attestation receipts (`mesh attest`, endorsement→peer-score seeding,
+`draft accept --attest` provenance), and the canonical spec at
+`docs/specs/agent-manifest.md`. Operator guide:
+`docs/guides/mesh-manifests.md`.
