@@ -291,3 +291,41 @@ open PRs and issues. The next sweep can start from this state.
 | #2181 | Lichee RV / Nezha CM support — hardware portability question |
 | #346 | Memory footprint — deferred, not a defect |
 | #772, #988 | Roadmap/refactor meta issues — superseded by `.todo.md` tracks |
+
+## v0.20.0 Track 170 sweep (2026-12-04)
+
+**Sync point**: upstream `main` tip still `bbf6893c` — `main..upstream/main`
+is empty; **no cherry-picks**. Upstream merges remain dormant.
+
+**Picked**: PR #3483 (`fix(web)`: keep DuckDuckGo snippets with their
+results) — ported verbatim; `extractResults` in `pkg/tools/integration/web.go`
+carried the identical index-misaligned snippet bug. Regression test
+`web_ddg_snippet_test.go` included.
+
+**Corrections to Track 159 verdicts**:
+
+| Item | Correction |
+|---|---|
+| Issue #3472 (QQ 11241, botgo+resty) | **Already fixed here** — `pkg/channels/qq/auth_filter.go` rewrites the Authorization scheme on outbound requests (shipped for #3365); resty stays at v2.17.1 by design, no dep change needed |
+| PR #3476 (web draft isolation) | **Already shipped equivalent** — `ChatComposer` owns draft state since the v0.9.0 #3350 fix; typing re-renders only the composer |
+| Issue #3475 (web chat lag) | Largely covered by the same composer isolation + `React.memo` message components; residual lag reports → watch |
+
+**Feature-PR sign-off batch dispositions**:
+
+| Item | Disposition |
+|---|---|
+| PR #3370 (Keenable search provider) | **Drop** — closed unmerged upstream; third-party search provider, fixes-only policy |
+| PR #3222 (deltachat refactor) | **Drop** — closed unmerged; our channel code diverged |
+| PR #1951 (install scripts move) | **Skip** — our scripts/ layout and install docs differ; +1229 LOC of upstream-doc scripts |
+| PR #3259 (description/parallelization) | **Skip** — repo-description text, not code |
+| PR #3471 / issue #3470 (LLMTR provider) | **Defer** — open feature PR; provider presets are cheap to add later, sign-off not urgent |
+| PR #3485 (MiniMax-M4 direct provider) | **Defer** — same class; model-id additions ride provider presets |
+| Issue #3484 (AI/ML API provider) | **Defer** — feature request, same class |
+| Issue #3481 (deferred MCP exact-name calls) | **Defer** — verify deferred-tool concept against our MCP surface first |
+| PR #3478 (pt-BR i18n labels) | **Skip** — upstream i18n files diverged (carried verdict) |
+| PR #3482 (telegram orphaned feedback + flood cooldowns) | **Defer — port candidate** — real incident class (14h `retry_after` stall); unmerged +728/-74, needs divergence check before porting; watch for upstream merge |
+| PR #3473 / #3474 (dependabot aws/azure) | **No action** — Rhizome's own dependabot proposes equivalent bumps |
+
+**Watch list updates**: #3482 promoted to watch (port on upstream merge or
+next security pass); #3480/#3479/#3477 security items carry unchanged;
+#3456 (approval-hook re-init) still needs the verify pass.
