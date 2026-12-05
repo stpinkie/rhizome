@@ -381,8 +381,8 @@ func TestLlamaCppCatalogEntry(t *testing.T) {
 	if f, ok := vspec.Field("gpu_layers"); !ok || f.Default != "99" {
 		t.Fatalf("vulkan gpu_layers = %+v, want default 99", f)
 	}
-	if catalogVersionRequired([]ModuleSpec{spec, vspec}) != 5 {
-		t.Fatal("llama.cpp entries must emit catalog schema v5")
+	if catalogVersionRequired([]ModuleSpec{spec, vspec}) != 6 {
+		t.Fatal("llama.cpp entries must emit catalog schema v6 (provides)")
 	}
 }
 

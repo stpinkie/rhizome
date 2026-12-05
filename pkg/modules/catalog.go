@@ -215,6 +215,41 @@ type HealthSpec struct {
 	Method string `json:"method,omitempty"`
 }
 
+// Provide types — the reserved-type registry seed (the full registry is
+// documented in docs/specs/module-catalog.md, Track 178). Consumers map by
+// type, never by module id. Unknown types are ignored by builds that do
+// not know them (forward compatibility inside catalog v6).
+const (
+	ProvideOpenAICompatible = "openai_compatible"
+	ProvideOpenAIAudio      = "openai_audio"
+	ProvideACPAgent         = "acp_agent"
+	ProvideMCPServer        = "mcp_server"
+)
+
+// ProvideSpec declares one agent-facing surface a module serves. A module
+// may declare several; each consumer resolves by Type.
+type ProvideSpec struct {
+	// Type is a reserved provide-type name (see constants above).
+	Type string `json:"type"`
+	// Endpoint is a URL template for openai_compatible/openai_audio —
+	// "{field}" placeholders resolve against the module's effective field
+	// values (catalog defaults + configured fields; secrets excluded).
+	Endpoint string `json:"endpoint,omitempty"`
+	// ModelsHint suggests model names the endpoint serves; folded into
+	// manifest advertising hints by consumers that support it.
+	ModelsHint []string `json:"models_hint,omitempty"`
+	// AgentID names the agent an acp_agent provide materializes.
+	AgentID string `json:"agent_id,omitempty"`
+	// Command is the argv template for acp_agent/mcp_server provides.
+	Command []string `json:"command,omitempty"`
+	// Env is extra environment for acp_agent/mcp_server processes.
+	Env map[string]string `json:"env,omitempty"`
+	// Runtime is the acp_agent runtime default ("exec"/"sandbox"/...).
+	Runtime string `json:"runtime,omitempty"`
+	// Tools is the mcp_server tool allowlist.
+	Tools []string `json:"tools,omitempty"`
+}
+
 // ModuleSpec is the static catalog entry for one companion module.
 type ModuleSpec struct {
 	ID           string        `json:"id"`
@@ -238,7 +273,11 @@ type ModuleSpec struct {
 	// request/response actions — the daemon answers with one JSON line on
 	// the same conn instead of splicing. Empty means splice-only.
 	BridgeActions []string `json:"bridge_actions,omitempty"`
-	Notes         string   `json:"notes,omitempty"`
+	// Provides declares agent-facing surfaces (openai_compatible,
+	// openai_audio, acp_agent, mcp_server). Empty means the module is
+	// opaque infrastructure. Catalog schema v6 — emitted only when set.
+	Provides []ProvideSpec `json:"provides,omitempty"`
+	Notes    string        `json:"notes,omitempty"`
 }
 
 // Platform returns the current runtime platform in "goos/goarch" form.
@@ -832,6 +871,12 @@ var catalog = []ModuleSpec{
 				Split: true,
 			},
 		},
+		Provides: []ProvideSpec{
+			{
+				Type:     ProvideOpenAICompatible,
+				Endpoint: "http://127.0.0.1:{port}/v1",
+			},
+		},
 		Notes: "OpenAI-compatible endpoint at http://127.0.0.1:{port}/v1 " +
 			"once /health reports ready. The model_url/model_sha256 pair is " +
 			"required — the weights fetch runs before every start but skips " +
@@ -931,6 +976,12 @@ var catalog = []ModuleSpec{
 				Split: true,
 			},
 		},
+		Provides: []ProvideSpec{
+			{
+				Type:     ProvideOpenAICompatible,
+				Endpoint: "http://127.0.0.1:{port}/v1",
+			},
+		},
 		Notes: "Same contract as llama-cpp — required model_url/" +
 			"model_sha256 fetch, OpenAI-compatible API on 127.0.0.1:{port}. " +
 			"CUDA is deferred (companion cudart archive); on macOS the CPU " +
@@ -976,7 +1027,10 @@ func Lookup(id string) (ModuleSpec, bool) {
 // v5 adds InstallSpec.binary_path/arch_aliases/fetch — a binary that
 // flattens archives or skips fetches would misrun layout-preserving
 // modules, so catalogs using them must declare version 5.
-const catalogVersionSupported = 5
+// v6 adds ModuleSpec.Provides — agent-facing surface declarations.
+// Older builds drop the field silently; a catalog that relies on provides
+// for correct consumer wiring must declare version 6.
+const catalogVersionSupported = 6
 
 // catalogVersionRequired returns the lowest schema version that covers the
 // given module set — MarshalCatalog emits it rather than always emitting
@@ -1000,6 +1054,9 @@ func catalogVersionRequired(specs []ModuleSpec) int {
 		if spec.Install.BinaryPath != "" || len(spec.Install.BinaryPaths) > 0 ||
 			len(spec.Install.ArchAliases) > 0 || len(spec.Install.Fetch) > 0 {
 			v = 5
+		}
+		if len(spec.Provides) > 0 {
+			v = 6
 		}
 	}
 	return v
@@ -1046,6 +1103,49 @@ func SignCatalog(data []byte, seedB64 string) (string, error) {
 	return sigverify.SignRelease(data, seedB64)
 }
 
+// validateProvides sanity-checks a module's provides declarations. Unknown
+// types are permitted (forward compatibility — consumers ignore them); the
+// reserved types get minimal field requirements so a malformed entry fails
+// at catalog parse rather than at first consumer use.
+func validateProvides(moduleID string, provides []ProvideSpec) error {
+	for i, p := range provides {
+		if p.Type == "" {
+			return fmt.Errorf("catalog entry %q provides[%d]: type required", moduleID, i)
+		}
+		switch p.Type {
+		case ProvideOpenAICompatible, ProvideOpenAIAudio:
+			if p.Endpoint == "" {
+				return fmt.Errorf(
+					"catalog entry %q provides[%d] (%s): endpoint required", moduleID, i, p.Type)
+			}
+		case ProvideACPAgent:
+			if p.AgentID == "" || len(p.Command) == 0 {
+				return fmt.Errorf(
+					"catalog entry %q provides[%d] (%s): agent_id and command required",
+					moduleID, i, p.Type)
+			}
+		case ProvideMCPServer:
+			if len(p.Command) == 0 {
+				return fmt.Errorf(
+					"catalog entry %q provides[%d] (%s): command required", moduleID, i, p.Type)
+			}
+		}
+	}
+	return nil
+}
+
+// ProvidesOfType returns the module's provides declarations of one type,
+// in declaration order.
+func (s ModuleSpec) ProvidesOfType(typ string) []ProvideSpec {
+	var out []ProvideSpec
+	for _, p := range s.Provides {
+		if p.Type == typ {
+			out = append(out, p)
+		}
+	}
+	return out
+}
+
 // parseCatalogEnvelope unmarshals and sanity-checks signed catalog bytes.
 func parseCatalogEnvelope(data []byte) ([]ModuleSpec, error) {
 	var env CatalogEnvelope
@@ -1073,6 +1173,9 @@ func parseCatalogEnvelope(data []byte) ([]ModuleSpec, error) {
 			}
 		}
 		if err := ValidateProtocols(spec.ID, spec.Protocols); err != nil {
+			return nil, err
+		}
+		if err := validateProvides(spec.ID, spec.Provides); err != nil {
 			return nil, err
 		}
 		for _, p := range spec.Protocols {

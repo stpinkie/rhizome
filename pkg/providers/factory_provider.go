@@ -124,15 +124,35 @@ func ExtractProtocol(cfg *config.ModelConfig) (protocol, modelID string) {
 
 // ResolveAPIBase returns the configured API base, or the protocol default when
 // the model uses an HTTP-based provider family with a known default endpoint.
-func ResolveAPIBase(cfg *config.ModelConfig) string {
+// A "module://<id>" api_base resolves through the module's provides
+// declaration (see moduleuri.go); resolution failures return an error naming
+// the module rather than falling back to a default endpoint.
+func ResolveAPIBase(cfg *config.ModelConfig) (string, error) {
 	if cfg == nil {
-		return ""
+		return "", nil
+	}
+	return resolveAPIBase(cfg, ProvideTypeOpenAICompatible)
+}
+
+// ResolveProvideAPIBase is ResolveAPIBase with an explicit provides type —
+// audio surfaces (pkg/audio/asr) resolve module:// endpoints against
+// openai_audio declarations rather than openai_compatible.
+func ResolveProvideAPIBase(cfg *config.ModelConfig, provideType string) (string, error) {
+	return resolveAPIBase(cfg, provideType)
+}
+
+func resolveAPIBase(cfg *config.ModelConfig, provideType string) (string, error) {
+	if cfg == nil {
+		return "", nil
 	}
 	if apiBase := strings.TrimSpace(cfg.APIBase); apiBase != "" {
-		return strings.TrimRight(apiBase, "/")
+		if isModuleAPIBase(apiBase) {
+			return resolveModuleAPIBase(apiBase, provideType, cfg.ModuleAutostart)
+		}
+		return strings.TrimRight(apiBase, "/"), nil
 	}
 	protocol, _ := ExtractProtocol(cfg)
-	return strings.TrimRight(getDefaultAPIBase(protocol), "/")
+	return strings.TrimRight(getDefaultAPIBase(protocol), "/"), nil
 }
 
 // CreateProviderFromConfig creates a provider based on the ModelConfig.
@@ -170,7 +190,10 @@ func CreateProviderFromConfig(cfg *config.ModelConfig) (LLMProvider, string, err
 			}
 			return finalizeProviderFromConfig(provider, modelID, cfg)
 		case "anthropic", "anthropic-messages":
-			apiBase := ResolveAPIBase(cfg)
+			apiBase, err := ResolveAPIBase(cfg)
+			if err != nil {
+				return nil, "", err
+			}
 			provider, err := createClaudeAuthProvider(apiBase, userAgent)
 			if err != nil {
 				return nil, "", err
@@ -217,7 +240,10 @@ func createOpenAICompatibleProvider(
 		return nil, "", fmt.Errorf("api_key or api_base is required for HTTP-based protocol %q", option.ID)
 	}
 
-	apiBase := ResolveAPIBase(cfg)
+	apiBase, err := ResolveAPIBase(cfg)
+	if err != nil {
+		return nil, "", err
+	}
 
 	extraBody := mergeExtraBody(option.ExtraBodyDefaults, cfg.ExtraBody)
 
@@ -253,7 +279,10 @@ func createOpenCodeGoProvider(
 	if cfg.APIKey() == "" && cfg.APIBase == "" {
 		return nil, "", fmt.Errorf("api_key is required for opencode-go protocol (model: %s)", cfg.Model)
 	}
-	apiBase := ResolveAPIBase(cfg)
+	apiBase, err := ResolveAPIBase(cfg)
+	if err != nil {
+		return nil, "", err
+	}
 
 	var timeout time.Duration
 	if cfg.RequestTimeout > 0 {
@@ -308,7 +337,10 @@ func createAnthropicMessagesProvider(
 	if cfg.APIKey() == "" {
 		return nil, "", fmt.Errorf("api_key is required for %q protocol (model: %s)", option.ID, cfg.Model)
 	}
-	apiBase := ResolveAPIBase(cfg)
+	apiBase, err := ResolveAPIBase(cfg)
+	if err != nil {
+		return nil, "", err
+	}
 	if apiBase == "" {
 		apiBase = "https://api.anthropic.com/v1"
 	}
@@ -337,7 +369,10 @@ func createGeminiProvider(
 	if cfg.APIKey() == "" && cfg.APIBase == "" {
 		return nil, "", fmt.Errorf("api_key or api_base is required for gemini protocol (model: %s)", cfg.Model)
 	}
-	apiBase := ResolveAPIBase(cfg)
+	apiBase, err := ResolveAPIBase(cfg)
+	if err != nil {
+		return nil, "", err
+	}
 
 	var timeout time.Duration
 	if cfg.RequestTimeout > 0 {

@@ -169,7 +169,11 @@ func TestCreateProviderFromConfig_UsesExplicitProvider(t *testing.T) {
 	if modelID != "z-ai/glm-5.1" {
 		t.Fatalf("modelID = %q, want z-ai/glm-5.1", modelID)
 	}
-	if got := ResolveAPIBase(cfg); got != "https://integrate.api.nvidia.com/v1" {
+	got, err := ResolveAPIBase(cfg)
+	if err != nil {
+		t.Fatalf("ResolveAPIBase() error: %v", err)
+	}
+	if got != "https://integrate.api.nvidia.com/v1" {
 		t.Fatalf("ResolveAPIBase() = %q, want NVIDIA default API base", got)
 	}
 }

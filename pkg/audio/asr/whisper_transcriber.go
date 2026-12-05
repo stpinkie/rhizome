@@ -37,9 +37,16 @@ func NewWhisperTranscriber(modelCfg *config.ModelConfig) *WhisperTranscriber {
 		modelID = strings.TrimSpace(modelCfg.Model)
 	}
 
+	apiBase, err := providers.ResolveProvideAPIBase(modelCfg, providers.ProvideTypeOpenAIAudio)
+	if err != nil {
+		logger.WarnCF("voice", "whisper api_base resolution failed", map[string]any{
+			"error": err.Error(),
+		})
+		return nil
+	}
 	tr := newWhisperTranscriber(
 		modelCfg.APIKey(),
-		providers.ResolveAPIBase(modelCfg),
+		apiBase,
 		modelID,
 		protocol,
 	)

@@ -1040,18 +1040,18 @@ func TestCatalogVersionBump(t *testing.T) {
 		t.Fatal(err)
 	}
 	// Emitted version is the lowest covering the content: the embedded
-	// catalog carries fetch/binary_path users (llama-*, v5), so it
-	// emits 5.
-	if env.CatalogVersion != 5 {
-		t.Fatalf("MarshalCatalog emitted catalog_version %d, want 5", env.CatalogVersion)
+	// catalog carries provides declarations (llama-cpp, v6), so it
+	// emits 6.
+	if env.CatalogVersion != 6 {
+		t.Fatalf("MarshalCatalog emitted catalog_version %d, want 6", env.CatalogVersion)
 	}
-	// v1 catalogs still parse (additive schema), v6 refuses.
+	// v1 catalogs still parse (additive schema), v7 refuses.
 	if _, err := parseCatalogEnvelope(
 		[]byte(`{"catalog_version":1,"modules":[]}`)); err != nil {
 		t.Fatalf("v1 catalog refused: %v", err)
 	}
 	if _, err := parseCatalogEnvelope(data); err != nil {
-		t.Fatalf("v5 catalog refused: %v", err)
+		t.Fatalf("v6 catalog refused: %v", err)
 	}
 	if _, err := parseCatalogEnvelope(
 		[]byte(`{"catalog_version":3,"modules":[]}`)); err != nil {
@@ -1062,7 +1062,7 @@ func TestCatalogVersionBump(t *testing.T) {
 		t.Fatalf("v4 catalog refused: %v", err)
 	}
 	if _, err := parseCatalogEnvelope(
-		[]byte(`{"catalog_version":6,"modules":[]}`)); err == nil {
-		t.Fatal("v6 catalog accepted")
+		[]byte(`{"catalog_version":7,"modules":[]}`)); err == nil {
+		t.Fatal("v7 catalog accepted")
 	}
 }
