@@ -124,6 +124,9 @@ builds:
     tags:
       - goolm
       - stdjson
+      # The market module is quarantined behind the economy build tag
+      # (ALIGNMENT.md §3) — every file in cmd/rhizome-market requires it.
+      - economy
     ldflags:
       - -s -w
       - -X github.com/stpinkie/rhizome/pkg/config.Version={{ .Version }}
