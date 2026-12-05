@@ -140,6 +140,12 @@ func (h *Handler) moduleGet(w http.ResponseWriter, r *http.Request, id, sub stri
 	}
 	switch sub {
 	case "":
+		// "indexes" is a reserved id — catalog federation state, daemonless
+		// readable from config + cache.
+		if id == "indexes" {
+			writeModuleJSON(w, http.StatusOK, map[string]any{"indexes": mgr.ListIndexes()})
+			return
+		}
 		info, err := mgr.Info(id)
 		if err != nil {
 			respondNetworkError(w, http.StatusNotFound, err.Error())
@@ -171,6 +177,7 @@ func (h *Handler) moduleAction(w http.ResponseWriter, r *http.Request, id string
 	var req struct {
 		Action  string `json:"action"`
 		Version string `json:"version,omitempty"`
+		Index   string `json:"index,omitempty"`
 	}
 	if err := json.Unmarshal(body, &req); err != nil {
 		respondNetworkError(w, http.StatusBadRequest, "invalid JSON body")
@@ -217,6 +224,20 @@ func (h *Handler) moduleAction(w http.ResponseWriter, r *http.Request, id string
 			return
 		}
 		writeModuleJSON(w, http.StatusOK, res)
+		return
+	}
+	// Reserved "indexes" id: refresh drops verified catalog caches locally.
+	if id == "indexes" {
+		if req.Action != "refresh" {
+			respondNetworkError(w, http.StatusBadRequest,
+				"unknown action for indexes "+strconv.Quote(req.Action))
+			return
+		}
+		if err := mgr.RefreshIndex(req.Index); err != nil {
+			respondNetworkError(w, http.StatusInternalServerError, err.Error())
+			return
+		}
+		writeModuleJSON(w, http.StatusOK, map[string]string{"status": "ok", "action": "refresh"})
 		return
 	}
 	switch req.Action {
