@@ -71,6 +71,8 @@ func NewModuleCommand() *cobra.Command {
 		newStatusCommand(),
 		newInstallCommand(),
 		newUninstallCommand(),
+		newUpdateCommand(),
+		newRollbackCommand(),
 		newEnableCommand(true),
 		newEnableCommand(false),
 		newLifecycleCommand("start"),
@@ -272,6 +274,129 @@ func newInstallCommand() *cobra.Command {
 	}
 	cmd.Flags().StringVar(&version, "version", "", "Pinned version to install (default: latest)")
 	return cmd
+}
+
+// newUpdateCommand builds `module update` — move a managed module to the
+// newest catalog pin (or --version), with --check (report only) and --all.
+func newUpdateCommand() *cobra.Command {
+	var version string
+	var check, all bool
+	cmd := &cobra.Command{
+		Use:   "update [module-id]",
+		Short: "Update a module to the newest pinned release (managed methods only)",
+		Args:  cobra.MaximumNArgs(1),
+		Run: func(cmd *cobra.Command, args []string) {
+			w := cmd.OutOrStdout()
+			if check {
+				runUpdateCheck(w, args)
+				return
+			}
+			ids, err := updateTargets(args, all)
+			if err != nil {
+				fatal(err)
+			}
+			if len(ids) == 0 {
+				fmt.Fprintln(w, "No updates available.")
+				return
+			}
+			for _, id := range ids {
+				if daemonAction(id, "update", version, 10*time.Minute) {
+					info, _ := fetchInfo(id)
+					fmt.Fprintf(w, "Updated %s → v%s\n", id, info.Version)
+					continue
+				}
+				mgr, err := manager()
+				if err != nil {
+					fatal(err)
+				}
+				res, err := mgr.Update(context.Background(), id, version)
+				if err != nil {
+					fatal(err)
+				}
+				if res.Changed {
+					fmt.Fprintf(w, "Updated %s: v%s → v%s\n", id, res.From, res.To)
+				} else {
+					fmt.Fprintf(w, "%s already at v%s\n", id, res.To)
+				}
+			}
+		},
+	}
+	cmd.Flags().StringVar(&version, "version", "", "Pinned version to update to (default: latest)")
+	cmd.Flags().BoolVar(&check, "check", false, "Report update availability without installing")
+	cmd.Flags().BoolVar(&all, "all", false, "Update every module with an available update")
+	return cmd
+}
+
+// updateTargets resolves which modules `update` applies to.
+func updateTargets(args []string, all bool) ([]string, error) {
+	if len(args) == 1 {
+		return args, nil
+	}
+	if !all {
+		return nil, fmt.Errorf("specify a module id or --all")
+	}
+	infos, err := fetchList()
+	if err != nil {
+		return nil, err
+	}
+	var ids []string
+	for _, info := range infos {
+		if info.UpdateAvailable {
+			ids = append(ids, info.Spec.ID)
+		}
+	}
+	return ids, nil
+}
+
+// runUpdateCheck prints update availability — one line per module, or the
+// requested subset.
+func runUpdateCheck(w io.Writer, args []string) {
+	infos, err := fetchList()
+	if err != nil {
+		fatal(err)
+	}
+	want := map[string]bool{}
+	for _, a := range args {
+		want[a] = true
+	}
+	for _, info := range infos {
+		if len(want) > 0 && !want[info.Spec.ID] {
+			continue
+		}
+		switch {
+		case info.UpdateAvailable:
+			fmt.Fprintf(w, "%s: v%s → v%s available\n", info.Spec.ID, info.Version, info.LatestVersion)
+		case len(args) > 0 && info.Version != "":
+			fmt.Fprintf(w, "%s: v%s (up to date)\n", info.Spec.ID, info.Version)
+		}
+	}
+}
+
+// newRollbackCommand builds `module rollback` — flip `current` back to the
+// previous on-disk version.
+func newRollbackCommand() *cobra.Command {
+	return &cobra.Command{
+		Use:   "rollback <module-id>",
+		Short: "Roll a module back to its previous installed version",
+		Args:  cobra.ExactArgs(1),
+		Run: func(cmd *cobra.Command, args []string) {
+			w := cmd.OutOrStdout()
+			if daemonAction(args[0], "rollback", "", 60*time.Second) {
+				info, _ := fetchInfo(args[0])
+				fmt.Fprintf(w, "Rolled back %s → v%s\n", args[0], info.Version)
+				return
+			}
+			mgr, err := manager()
+			if err != nil {
+				fatal(err)
+			}
+			prev, err := mgr.Rollback(args[0])
+			if err != nil {
+				fatal(err)
+			}
+			fmt.Fprintf(w, "Rolled back %s → v%s\n", args[0], prev)
+		},
+	}
 }
 
 func newUninstallCommand() *cobra.Command {

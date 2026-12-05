@@ -53,6 +53,12 @@ type Info struct {
 	Healthy       *bool             `json:"healthy,omitempty"`
 	Fields        map[string]string `json:"fields,omitempty"`
 	SecretKeys    []string          `json:"secret_keys,omitempty"`
+	// InstalledVersions lists managed version dirs on disk, newest first.
+	InstalledVersions []string `json:"installed_versions,omitempty"`
+	// LatestVersion is the newest catalog pin installable on this platform.
+	LatestVersion string `json:"latest_version,omitempty"`
+	// UpdateAvailable reports a newer pin than the installed version.
+	UpdateAvailable bool `json:"update_available,omitempty"`
 }
 
 // Manager owns module lifecycle: catalog lookups, config, install state,
@@ -275,6 +281,13 @@ func (m *Manager) Info(id string) (Info, error) {
 		info.Status, info.MissingFields = StatusUnconfigured, missing
 	default:
 		info.Status = StatusInstalled
+	}
+
+	if versions, err := m.versionDirs(id); err == nil {
+		info.InstalledVersions = versions
+	}
+	if latest, avail := m.UpdateAvailable(spec, info.Version); avail || latest != "" {
+		info.LatestVersion, info.UpdateAvailable = latest, avail
 	}
 
 	// Running state overrides the install-level status for process kinds.
