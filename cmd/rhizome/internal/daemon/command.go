@@ -18,6 +18,7 @@ import (
 	runtimeevents "github.com/stpinkie/rhizome/pkg/events"
 	"github.com/stpinkie/rhizome/pkg/gateway"
 	"github.com/stpinkie/rhizome/pkg/logger"
+	"github.com/stpinkie/rhizome/pkg/mcp"
 	"github.com/stpinkie/rhizome/pkg/modules"
 	"github.com/stpinkie/rhizome/pkg/providers"
 	"github.com/stpinkie/rhizome/pkg/rhizome/mesh"
@@ -295,6 +296,7 @@ func NewDaemonCommand() *cobra.Command {
 			// Generated agents.list bindings (provides.acp_agent) resolve
 			// their env_secrets through the module manager at ACP spawn.
 			acp.SetEnvSecretResolver(moduleMgr.ResolveEnvSecret)
+			mcp.SetEnvSecretResolver(moduleMgr.ResolveEnvSecret)
 			if err := moduleMgr.ReconcileProvides(); err != nil {
 				fmt.Fprintf(os.Stderr, "module provides reconcile warning: %v\n", err)
 			}

@@ -449,6 +449,18 @@ func connectServer(
 		for k, v := range cfg.Env {
 			envMap[k] = v
 		}
+		// env_secrets resolve at spawn (module-generated servers); a bad
+		// reference fails the launch rather than silently dropping a
+		// declared credential.
+		secretEnv, err := ResolvedEnv(&cfg)
+		if err != nil {
+			return nil, fmt.Errorf("server %q env: %w", name, err)
+		}
+		for k, v := range secretEnv {
+			if _, declared := cfg.Env[k]; !declared {
+				envMap[k] = v
+			}
+		}
 
 		// Convert map to slice
 		env := make([]string, 0, len(envMap))

@@ -107,6 +107,10 @@ func ValidateConfig(cfg *config.Config, lookup func(string) (ModuleSpec, bool)) 
 						"modules.%s: provides.acp_agent %q requires command", id, p.AgentID))
 				}
 			}
+			if p.Type == ProvideMCPServer && len(p.Command) == 0 {
+				errs = append(errs, fmt.Sprintf(
+					"modules.%s: provides.mcp_server requires command", id))
+			}
 		}
 		for k := range mc.Fields {
 			f, ok := spec.Field(k)
