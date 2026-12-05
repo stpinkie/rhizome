@@ -287,9 +287,9 @@ func NewDaemonCommand() *cobra.Command {
 			// module:// api_base resolution rides the daemon's Manager so
 			// provides endpoints see live running-state (and can autostart
 			// ondemand modules for opted-in bindings).
-			providers.SetModuleEndpointResolver(func(moduleID string, autostart bool) (string, error) {
+			providers.SetModuleEndpointResolver(func(moduleID, provideType string, autostart bool) (string, error) {
 				return moduleMgr.ResolveProvideEndpoint(
-					modules.ModuleURIScheme+moduleID, modules.ProvideOpenAICompatible, autostart)
+					modules.ModuleURIScheme+moduleID, provideType, autostart)
 			})
 			// Module stream bridge: protocol-declaring modules get
 			// RHIZOME_BRIDGE_ADDR/TOKEN plus inbound libp2p splicing.

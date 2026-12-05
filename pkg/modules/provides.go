@@ -87,6 +87,16 @@ func (m *Manager) ResolveProvideEndpoint(rawURI, typ string, autostart bool) (st
 		return "", fmt.Errorf("module %q is not in the catalog", id)
 	}
 	provides := spec.ProvidesOfType(typ)
+	if typ == "" {
+		// Untyped resolution (generic endpoint consumers): first
+		// endpoint-bearing provide wins, declaration order.
+		for _, p := range spec.Provides {
+			if p.Endpoint != "" {
+				provides = append(provides, p)
+				break
+			}
+		}
+	}
 	if len(provides) == 0 {
 		return "", fmt.Errorf("module %q does not provide %q", id, typ)
 	}

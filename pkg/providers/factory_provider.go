@@ -131,9 +131,23 @@ func ResolveAPIBase(cfg *config.ModelConfig) (string, error) {
 	if cfg == nil {
 		return "", nil
 	}
+	return resolveAPIBase(cfg, ProvideTypeOpenAICompatible)
+}
+
+// ResolveProvideAPIBase is ResolveAPIBase with an explicit provides type —
+// audio surfaces (pkg/audio/asr) resolve module:// endpoints against
+// openai_audio declarations rather than openai_compatible.
+func ResolveProvideAPIBase(cfg *config.ModelConfig, provideType string) (string, error) {
+	return resolveAPIBase(cfg, provideType)
+}
+
+func resolveAPIBase(cfg *config.ModelConfig, provideType string) (string, error) {
+	if cfg == nil {
+		return "", nil
+	}
 	if apiBase := strings.TrimSpace(cfg.APIBase); apiBase != "" {
 		if isModuleAPIBase(apiBase) {
-			return resolveModuleAPIBase(apiBase, cfg.ModuleAutostart)
+			return resolveModuleAPIBase(apiBase, provideType, cfg.ModuleAutostart)
 		}
 		return strings.TrimRight(apiBase, "/"), nil
 	}

@@ -14,7 +14,7 @@ import (
 )
 
 func TestResolveAPIBaseModuleURI(t *testing.T) {
-	SetModuleEndpointResolver(func(id string, autostart bool) (string, error) {
+	SetModuleEndpointResolver(func(id, provideType string, autostart bool) (string, error) {
 		if id != "llama-cpp" {
 			t.Fatalf("resolver got id %q", id)
 		}
@@ -40,7 +40,7 @@ func TestResolveAPIBaseModuleURI(t *testing.T) {
 }
 
 func TestResolveAPIBaseModuleURIErrors(t *testing.T) {
-	SetModuleEndpointResolver(func(id string, _ bool) (string, error) {
+	SetModuleEndpointResolver(func(id, _ string, _ bool) (string, error) {
 		return "", fmt.Errorf("module %q is not running", id)
 	})
 	t.Cleanup(func() { SetModuleEndpointResolver(nil) })

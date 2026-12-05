@@ -18,12 +18,24 @@ import (
 // utils → providers would cycle), so the prefix is duplicated here.
 const moduleScheme = "module://"
 
+// Provide-type names consumers pass to the resolver — mirrors the
+// reserved-type registry in pkg/modules (duplicated to keep this package
+// import-cycle-free; values must match ProvideSpec.Type strings).
+const (
+	ProvideTypeOpenAICompatible = "openai_compatible"
+	ProvideTypeOpenAIAudio      = "openai_audio"
+	ProvideTypeACPAgent         = "acp_agent"
+	ProvideTypeMCPServer        = "mcp_server"
+)
+
 // ModuleEndpointResolver resolves a module id referenced by a module://
-// api_base to a concrete endpoint URL. autostart carries the consumer
-// binding's module_autostart opt-in — resolvers with a supervisor may
-// start an ondemand module on first use. Implementations must return an
-// error naming the module on failure — never a silent fallback.
-type ModuleEndpointResolver func(moduleID string, autostart bool) (string, error)
+// api_base to a concrete endpoint URL. provideType selects the provides
+// declaration (openai_compatible for LLM endpoints, openai_audio for
+// transcription, …); autostart carries the consumer binding's
+// module_autostart opt-in — resolvers with a supervisor may start an
+// ondemand module on first use. Implementations must return an error
+// naming the module on failure — never a silent fallback.
+type ModuleEndpointResolver func(moduleID, provideType string, autostart bool) (string, error)
 
 var (
 	moduleResolverMu sync.RWMutex
@@ -47,8 +59,9 @@ func currentModuleResolver() ModuleEndpointResolver {
 }
 
 // resolveModuleAPIBase expands a module:// api_base through the installed
-// resolver. autostart comes from the model binding's module_autostart.
-func resolveModuleAPIBase(apiBase string, autostart bool) (string, error) {
+// resolver. provideType selects the provides declaration; autostart comes
+// from the model binding's module_autostart.
+func resolveModuleAPIBase(apiBase, provideType string, autostart bool) (string, error) {
 	rest := strings.TrimPrefix(strings.TrimSpace(apiBase), moduleScheme)
 	rest = strings.Trim(rest, "/")
 	if rest == "" || strings.ContainsAny(rest, "/?#") {
@@ -60,7 +73,7 @@ func resolveModuleAPIBase(apiBase string, autostart bool) (string, error) {
 			"api_base %q: module:// resolution requires a running daemon "+
 				"(no module endpoint resolver configured)", apiBase)
 	}
-	endpoint, err := resolve(rest, autostart)
+	endpoint, err := resolve(rest, provideType, autostart)
 	if err != nil {
 		return "", fmt.Errorf("api_base %q: %w", apiBase, err)
 	}
