@@ -42,6 +42,12 @@ func currentModuleManager() *modules.Manager {
 //	                                  rollback, "version": "..."}
 //	PUT  /modules/<id>/fields        {"key": "value"} — non-secret fields
 //	PUT  /modules/<id>/secrets       {"key": "value"} — secret fields
+//
+// "indexes" is a reserved module id for catalog federation:
+//
+//	GET  /modules/indexes                 configured index list + cache state
+//	POST /modules/indexes {"action":"refresh","index":"name"}
+//	                                     drop verified cache ("" = all)
 type moduleHandler struct {
 	authToken string
 }
@@ -105,6 +111,11 @@ func (h *moduleHandler) read(w http.ResponseWriter, r *http.Request, mgr *module
 		writeJSON(w, http.StatusOK, map[string]any{"modules": infos})
 		return
 	}
+	// "indexes" is a reserved id — catalog index management, not a module.
+	if id == "indexes" && sub == "" {
+		writeJSON(w, http.StatusOK, map[string]any{"indexes": mgr.ListIndexes()})
+		return
+	}
 	if sub == "logs" {
 		tail, _ := strconv.Atoi(r.URL.Query().Get("tail"))
 		stdout, stderr, err := mgr.Logs(id, tail)
@@ -135,9 +146,29 @@ func (h *moduleHandler) action(w http.ResponseWriter, r *http.Request, mgr *modu
 	var body struct {
 		Action  string `json:"action"`
 		Version string `json:"version,omitempty"`
+		Index   string `json:"index,omitempty"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid JSON body"})
+		return
+	}
+
+	// Reserved "indexes" id: POST {"action":"refresh","index":"name"}
+	// drops that index's verified cache ("" = all); next lookup refetches.
+	if id == "indexes" {
+		if body.Action != "refresh" {
+			writeJSON(w, http.StatusBadRequest, map[string]string{
+				"error": "unknown action for indexes: " + strconv.Quote(body.Action),
+			})
+			return
+		}
+		if err := mgr.RefreshIndex(body.Index); err != nil {
+			writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
+			return
+		}
+		writeJSON(w, http.StatusOK, map[string]string{
+			"status": "ok", "action": "refresh", "index": body.Index,
+		})
 		return
 	}
 
