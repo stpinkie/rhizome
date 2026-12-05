@@ -57,6 +57,15 @@ type priceSheet struct {
 }
 
 // marketConfig is the resolved view of modules.rhizome-market.fields +
+// marketIndexEndpoint is one federated provider index (Track 177):
+// name for cache/provenance, url, and an inline Ed25519 pubkey — empty
+// means the baked first-party release key.
+type marketIndexEndpoint struct {
+	Name   string `json:"name"`
+	URL    string `json:"url"`
+	Pubkey string `json:"pubkey"`
+}
+
 // .secrets + catalog defaults. Errs collects non-fatal validation problems:
 // the module keeps running (buy side can still work, a bad offer must not
 // kill the API) but advert emission refuses to claim serving on errors.
@@ -78,6 +87,7 @@ type marketConfig struct {
 	indexEnabled           bool
 	indexURL               string
 	indexPubKey            string                 // curator Ed25519 pubkey (base64); empty = baked release key
+	indexes                []marketIndexEndpoint  // market_indexes federation (Track 177); singular fields fold in as "default"
 	dhtEnabled             bool                   // market_dht — unvetted rendezvous tier; requires host dht.enabled
 	buyerAddress           string                 // purchaser EVM identity; empty = web3 wallet default
 	buyAutoRelease         bool                   // release() immediately after receipt verify
@@ -103,6 +113,24 @@ type marketConfig struct {
 // (escrow_settlement=drawdown) instead of per-task escrows.
 func (mc *marketConfig) drawdownMode() bool {
 	return mc != nil && mc.settlement == "drawdown"
+}
+
+// effectiveIndexes returns the live index list: the singular
+// market_index_* fields fold in as the "default" endpoint (back-compat),
+// then market_indexes entries in config order. Resolved at call time so
+// tests and reloads see field mutations without re-parsing.
+func (mc *marketConfig) effectiveIndexes() []marketIndexEndpoint {
+	if mc == nil || !mc.indexEnabled {
+		return nil
+	}
+	var out []marketIndexEndpoint
+	if mc.indexEnabled && strings.TrimSpace(mc.indexURL) != "" {
+		out = append(out, marketIndexEndpoint{
+			Name: "default", URL: mc.indexURL, Pubkey: mc.indexPubKey,
+		})
+	}
+	out = append(out, mc.indexes...)
+	return out
 }
 
 // loadMarketConfig resolves the module's spec from the embedded catalog,
@@ -176,6 +204,32 @@ func loadMarketConfig(cfg *config.Config, moduleDir string) *marketConfig {
 				"market_index_pubkey must be a base64 Ed25519 public key")
 		}
 	}
+	// market_indexes JSON federation (Track 177): each entry is an
+	// independent signed index; results dedup by provider peer id with
+	// first-index-wins, and non-first-party (custom pubkey) rows carry the
+	// unvetted marker. The singular market_index_* fields fold in as the
+	// "default" endpoint so existing configs keep working.
+	for i, ep := range parseMarketIndexes(mc, values["market_indexes"]) {
+		if ep.Name == "" {
+			ep.Name = fmt.Sprintf("index-%d", i+1)
+		}
+		if u, err := url.Parse(ep.URL); err != nil ||
+			(u.Scheme != "https" && !isLoopbackURL(u)) {
+			mc.errs = append(mc.errs,
+				fmt.Sprintf("market_indexes[%d].url must be https (or loopback for testing)", i))
+			continue
+		}
+		if ep.Pubkey != "" {
+			if raw, err := base64.StdEncoding.DecodeString(ep.Pubkey); err != nil ||
+				len(raw) != ed25519.PublicKeySize {
+				mc.errs = append(mc.errs,
+					fmt.Sprintf("market_indexes[%d].pubkey must be a base64 Ed25519 public key", i))
+				continue
+			}
+		}
+		mc.indexes = append(mc.indexes, ep)
+	}
+
 	// market_dht opts into the unvetted DHT rendezvous tier — providers
 	// announce on rhizome-market-v1 and buyers query it under the index.
 	// The bridge refuses cleanly when the host's dht.enabled is off, so an
@@ -510,4 +564,20 @@ func readBounded(path string, limit int64) ([]byte, error) {
 		return nil, fmt.Errorf("%s exceeds %d bytes", filepath.Base(path), limit)
 	}
 	return data, nil
+}
+
+// parseMarketIndexes decodes the market_indexes JSON field into endpoint
+// stubs. Malformed JSON lands in errs via the caller's empty result plus
+// an explicit entry — never silently drops the whole list.
+func parseMarketIndexes(mc *marketConfig, raw string) []marketIndexEndpoint {
+	raw = strings.TrimSpace(raw)
+	if raw == "" {
+		return nil
+	}
+	var out []marketIndexEndpoint
+	if err := json.Unmarshal([]byte(raw), &out); err != nil {
+		mc.errs = append(mc.errs, "market_indexes must be a JSON array of {name,url,pubkey}")
+		return nil
+	}
+	return out
 }

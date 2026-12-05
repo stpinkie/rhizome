@@ -14,6 +14,7 @@ import (
 	"testing"
 
 	"github.com/stpinkie/rhizome/pkg/rhizome/testutil"
+	"github.com/stpinkie/rhizome/pkg/sigverify"
 )
 
 // stubDHTFind installs a canned dhtFind for the test's duration.
@@ -96,9 +97,13 @@ func TestFind_DHTIndexPrecedence(t *testing.T) {
 		}},
 	}
 	url, pubkey := signedIndexServer(t, idx)
+	// Track 177: rows from a custom-pubkey (non-first-party) index are
+	// unvetted; sign with the release key so this row stays vetted.
+	oldKey := sigverify.ReleasePubKeyB64
+	sigverify.ReleasePubKeyB64 = pubkey
+	t.Cleanup(func() { sigverify.ReleasePubKeyB64 = oldKey })
 	f.mc.indexEnabled = true
 	f.mc.indexURL = url
-	f.mc.indexPubKey = pubkey
 
 	// The DHT also sees the seller — the index tier must dedup it.
 	stubDHTFind(t, []bridgePeer{{ID: f.sellerID}}, nil)

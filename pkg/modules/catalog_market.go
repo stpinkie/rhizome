@@ -96,6 +96,11 @@ var marketCatalogEntry = ModuleSpec{
 			Key:   "market_index_pubkey",
 			Label: "Index curator Ed25519 pubkey (base64; unset = release key)",
 		},
+		{
+			Key:    "market_indexes",
+			Label:  "Federated provider indexes JSON [{name,url,pubkey}] — pluralizes market_index_*; per-index inline Ed25519 keys, empty pubkey = release key",
+			Secret: true, // index URLs may embed credentials — treat as sensitive
+		},
 		{Key: "buyer_address", Label: "Buyer EVM address (unset = default web3 wallet)"},
 		{
 			Key:     "buy_auto_release",
