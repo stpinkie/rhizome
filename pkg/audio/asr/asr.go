@@ -96,6 +96,15 @@ func transcriberFromModelConfig(modelCfg *config.ModelConfig) Transcriber {
 		_, modelID := providers.ExtractProtocol(modelCfg)
 		return NewElevenLabsTranscriber(modelCfg.APIKey(), modelCfg.APIBase, modelID)
 	}
+	// module:// api_base pointing at an openai_audio provider (e.g. the
+	// whisper.cpp tenant) selects the whisper-server protocol client before
+	// the generic protocol gates — those require an API key the module
+	// endpoint does not have.
+	if providers.IsModuleAPIBase(modelCfg.APIBase) {
+		if tr := NewWhisperServerTranscriber(modelCfg); tr != nil {
+			return tr
+		}
+	}
 	if modelID := whisperModelID(modelCfg); modelID != "" {
 		return NewWhisperTranscriber(modelCfg)
 	}
@@ -113,6 +122,11 @@ func fallbackTranscriberFromModelConfig(modelCfg *config.ModelConfig) Transcribe
 	if isElevenLabsTranscriptionModel(modelCfg) {
 		_, modelID := providers.ExtractProtocol(modelCfg)
 		return NewElevenLabsTranscriber(modelCfg.APIKey(), modelCfg.APIBase, modelID)
+	}
+	if providers.IsModuleAPIBase(modelCfg.APIBase) {
+		if tr := NewWhisperServerTranscriber(modelCfg); tr != nil {
+			return tr
+		}
 	}
 	if modelID := whisperModelID(modelCfg); modelID != "" {
 		return NewWhisperTranscriber(modelCfg)

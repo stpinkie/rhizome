@@ -146,7 +146,7 @@ func resolveAPIBase(cfg *config.ModelConfig, provideType string) (string, error)
 		return "", nil
 	}
 	if apiBase := strings.TrimSpace(cfg.APIBase); apiBase != "" {
-		if isModuleAPIBase(apiBase) {
+		if IsModuleAPIBase(apiBase) {
 			return resolveModuleAPIBase(apiBase, provideType, cfg.ModuleAutostart)
 		}
 		return strings.TrimRight(apiBase, "/"), nil

@@ -80,7 +80,9 @@ func resolveModuleAPIBase(apiBase, provideType string, autostart bool) (string, 
 	return endpoint, nil
 }
 
-// isModuleAPIBase reports whether apiBase uses the module:// scheme.
-func isModuleAPIBase(apiBase string) bool {
+// IsModuleAPIBase reports whether apiBase uses the module:// scheme —
+// exported for consumers outside the provider factory (e.g. pkg/audio/asr
+// selecting an openai_audio transcriber).
+func IsModuleAPIBase(apiBase string) bool {
 	return strings.HasPrefix(strings.TrimSpace(apiBase), moduleScheme)
 }
