@@ -20,6 +20,8 @@ rhizome module list                    # catalog + install/enabled status
 rhizome module status <id>             # version, pid, health, missing fields
 rhizome module install <id>            # download + digest-verify + extract
 rhizome module uninstall <id>          # remove the module directory
+rhizome module update [<id>|--all]     # move to the newest catalog pin (--check reports only)
+rhizome module rollback <id>           # return to the previous retained version
 rhizome module enable <id>             # modules.<id>.enabled = true
 rhizome module disable <id>
 rhizome module start|stop|restart <id> # via the running daemon
@@ -27,11 +29,33 @@ rhizome module logs <id> --tail 50     # bounded stdout/stderr
 rhizome module set <id> key=value ...  # write modules.<id>.fields
 rhizome module set --secret <id> k=v   # write .security.yml, never config.json
 rhizome module validate                # check config against the catalog
+rhizome module index list              # configured catalog indexes + cache state
+rhizome module index refresh [name]    # drop verified caches; next lookup refetches
 ```
 
-`module list`/`status`/`set`/`logs`/`validate` work without a daemon;
-`start`/`stop`/`restart` require one. The web console mirrors all of this on the **Modules** page
+`module list`/`status`/`set`/`logs`/`validate`/`index` work without a daemon;
+`start`/`stop`/`restart`/`update`/`rollback` require one for live modules
+(stopped modules update daemonless). The web console mirrors all of this on the **Modules** page
 (`/modules`, proxied via `/api/modules*`).
+
+## Lifecycle: update, rollback, retention
+
+Managed install methods (`github-release`, `npm`) keep every installed
+version under `<id>/<version>/` with a `current` pointer:
+
+- `module update <id>` refreshes the index view, resolves the newest
+  catalog pin, installs it digest-verified, flips `current`, and
+  restarts the module if it was running. `--check` reports without
+  changing anything; `--all` sweeps every managed module; `--version`
+  pins an exact release. `module list`/`status` show
+  `installed_versions`, `latest_version`, and `update_available`.
+- `module rollback <id>` flips `current` back to the previously
+  installed version and restarts if running.
+- **Retention:** the two newest versions are kept; older dirs are
+  garbage-collected — `current` and any running version are never
+  removed. `module uninstall` removes everything.
+- `detect`/`config` modules are unmanaged: `update`/`rollback` report
+  them as such rather than guessing at foreign installs.
 
 ## Configuration
 
@@ -64,9 +88,9 @@ Required fields gate `enabled`: a module with missing required config stays
 
 A module can declare libp2p `protocols` in its catalog entry (schema v4 —
 emitted only when a module actually declares one, so older binaries keep
-working on v1–v3 catalogs; the current catalog is **v5** — v5 adds
+working on v1–v3 catalogs; the current catalog is **v6** — v5 added
 `binary_path`/`binary_paths` layout-preserving extraction, per-GOOS arch
-aliases, and the `fetch` list):
+aliases, and the `fetch` list; v6 adds `provides` agent-facing surfaces):
 
 ```json
 {
@@ -481,6 +505,145 @@ Point Rhizome's provider config at `http://127.0.0.1:{port}/v1` once
 amd64/arm64, windows amd64/arm64; vulkan on linux amd64/arm64 +
 windows amd64.
 
+### `whisper-cpp` (ondemand)
+
+[whisper.cpp](https://github.com/ggml-org/whisper.cpp) — local speech-to-
+text via `whisper-server`, serving an OpenAI-compatible
+`/v1/audio/transcriptions` endpoint. Declares `provides openai_audio`, so
+the audio transcription provider resolves `module://whisper-cpp` with no
+endpoint config.
+
+| Field | Secret | Required | Default |
+| ----- | ------ | -------- | ------- |
+| `model_url` | yes | yes | — |
+| `model_sha256` | no | yes | — |
+| `model_path` | no | no | `{module_dir}/models/model.bin` |
+| `host` / `port` | no | no | `127.0.0.1` / `8080` |
+| `threads` / `language` / `extra_args` | no | no | — |
+
+Same digest-pinned `fetch` contract as llama.cpp: `model_url` +
+`model_sha256` are required and the sidecar `.digest` file skips
+re-downloads. A GGML Whisper model (e.g. `ggml-small.bin` from the
+whisper.cpp HuggingFace repo) is the `model_url`. Platforms: linux
+amd64/arm64, windows amd64 (`whisper-bin-x64.zip`), macOS arm64 — the
+b5907 release line.
+
+```bash
+rhizome module install whisper-cpp
+rhizome module set --secret whisper-cpp model_url=https://…/ggml-small.bin
+rhizome module set whisper-cpp model_sha256=<lowercase hex>
+rhizome module start whisper-cpp
+# then set the ASR provider base_url to module://whisper-cpp
+```
+
+### `gemini-cli` (ondemand, npm)
+
+[Gemini CLI](https://github.com/google-gemini-cli) wrapped as an ACP
+agent — `install.method "npm"` runs `npm pack @google/gemini-cli@<pin>`,
+verifies the tarball against the pinned `dist.integrity` (sha512), and
+extracts under `<id>/<version>/`. Requires Node.js on PATH. Declares
+`provides acp_agent` with `agent_id: gemini-cli`, so enabling the module
+materializes a generated `agents.list[]` entry — delegate to it like any
+local agent (`rhizome network delegate <peer> gemini-cli <task>`).
+
+| Field | Secret | Required |
+| ----- | ------ | -------- |
+| `api_key` | yes | yes |
+
+`api_key` lands in the agent's environment via the module's env-secret
+resolver — it is never written into the generated agent config.
+
+```bash
+rhizome module install gemini-cli   # needs node/npm on PATH
+rhizome module set --secret gemini-cli api_key=$GEMINI_API_KEY
+rhizome module enable gemini-cli    # generates the agents.list entry
+```
+
+A user-declared `agents.list[]` entry with the same id fails closed —
+rename yours or pick another module.
+
+### `mcp-filesystem` (ondemand, npm)
+
+Official `@modelcontextprotocol/server-filesystem` packaged via npm —
+declares `provides mcp_server`, materializing a generated `tools.mcp`
+stdio entry rooted at `serve_dir` (default `{module_dir}/data`). The
+`tools` allowlist scopes which filesystem tools the agent sees.
+
+```bash
+rhizome module install mcp-filesystem
+rhizome module set mcp-filesystem serve_dir=/path/to/share
+rhizome module enable mcp-filesystem
+```
+
+## Provides: agent-facing surfaces (catalog schema v6)
+
+A module's `provides` declarations turn it from infrastructure into an
+agent-facing surface. Consumers resolve **by type, never by module id**;
+unknown types are ignored (forward compatibility).
+
+| Type | Materializes | Resolution |
+| ---- | ------------ | ---------- |
+| `openai_compatible` | LLM endpoint | `module://<id>` as provider `base_url` |
+| `openai_audio` | transcription endpoint | `module://<id>` for the ASR provider |
+| `acp_agent` | generated `agents.list[]` entry | agent id directly |
+| `mcp_server` | generated `tools.mcp` stdio server | MCP client config |
+
+```json
+"provides": [
+  {"type": "openai_compatible", "endpoint": "http://127.0.0.1:{port}/v1"},
+  {"type": "acp_agent", "agent_id": "gemini", "command": ["{module_dir}/…/gemini.js", "--acp"]},
+  {"type": "mcp_server", "command": ["npx", "-y", "@modelcontextprotocol/server-filesystem", "{serve_dir}"]}
+]
+```
+
+**`module://` resolution.** Any `base_url`-style setting accepts
+`module://<id>` (optionally `module://<id>/<type>`). The module must be
+installed and enabled — a disabled/stopped module is an error naming the
+module, never a silent fallback. `module_autostart` (default **off**)
+controls whether resolution may start the module on demand; with it off,
+the module must already be running. Endpoint `{field}` templates resolve
+against effective field values; secrets never appear in URLs.
+
+**Generated surfaces.** `acp_agent` and `mcp_server` provides
+materialize config entries the daemon owns — generated `agents.list[]`
+and `tools.mcp` entries reconciled on install/enable/config-change and
+removed on uninstall/disable. A user-declared entry with the same id
+**fails closed**: the module refuses rather than shadow user config.
+`env` on an `acp_agent` provide may name `env_secrets` keys resolved
+through the daemon's secret store. See `docs/guides/local-inference.md`
+and `docs/guides/external-agents.md` for worked examples.
+
+## Catalog federation
+
+`module_index` selects signed remote catalogs. The singular form is
+backward compatible; `indexes[]` federates several, each with its own
+Ed25519 key:
+
+```json
+"module_index": {
+  "enabled": true,
+  "indexes": [
+    {"name": "first-party", "url": "https://github.com/stpinkie/rhizome/releases/latest/download"},
+    {"name": "community",  "url": "https://example.com/rhizome-catalog/",
+     "pubkey": "<base64 Ed25519>"}
+  ]
+}
+```
+
+- Empty `pubkey` = the baked-in first-party release key; third-party
+  indexes MUST pin their own key inline.
+- Merge order: **embedded > indexes, first-wins on id collisions**
+  (collisions logged). `module list` reports `source:
+  embedded|index:<name>` per entry.
+- Each index's verified catalog caches under
+  `catalog-cache/<name>/`; transport failures serve the last verified
+  copy, signature failures refuse the index.
+- `module index list|refresh` inspects and drops caches; the daemon
+  gateway exposes the same at `GET /modules/indexes` and
+  `POST /modules/indexes {"action":"refresh","index":"name"}`.
+- The normative wire format is `docs/specs/module-catalog.md`; authoring
+  guidance is `docs/guides/module-authors.md`.
+
 ## Security model
 
 - Releases are **pinned** in the catalog: exact version + build plus a
@@ -535,6 +698,9 @@ dashboard's mesh activity feed and `rhizome mesh activity`.
 Daemon (bearer auth): `GET /modules`, `GET /modules/<id>`,
 `GET /modules/<id>/logs?tail=N`, `POST /modules/<id>` (`{"action": "start"}`,
 `"stop"`, `"restart"`, `"enable"`, `"disable"`, `"install"` + `version`,
-`"uninstall"`), `PUT /modules/<id>/fields`, `PUT /modules/<id>/secrets`.
+`"uninstall"`, `"update"`, `"rollback"`), `PUT /modules/<id>/fields`,
+`PUT /modules/<id>/secrets`, plus the reserved `indexes` id:
+`GET /modules/indexes` and `POST /modules/indexes`
+(`{"action":"refresh","index":"name"}`).
 The launcher proxies the same shapes under `/api/modules*` and falls back to
 local state for reads/install when no daemon is running.

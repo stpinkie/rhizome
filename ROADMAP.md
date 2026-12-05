@@ -105,7 +105,7 @@ Operator docs: `docs/guides/evolution.md`,
 `docs/operations/evolution-review.md`; release notes
 `docs/release-notes/v0.18.0.md`.
 
-## v0.19.0 — AIEOS depth — **IN PROGRESS** (Tracks 159–167; 168 cut; 169 pending release)
+## v0.19.0 — AIEOS depth — **SHIPPED** (Tracks 159–167; 168 cut; tag pending go-ahead)
 
 Signed agent-manifest depth: posture `claims` (tools/sandbox/evolution/
 policy_digest) from real config, receiver-enforced lifecycle (monotonic
@@ -116,3 +116,20 @@ attestation receipts (`mesh attest`, endorsement→peer-score seeding,
 `draft accept --attest` provenance), and the canonical spec at
 `docs/specs/agent-manifest.md`. Operator guide:
 `docs/guides/mesh-manifests.md`.
+
+## v0.20.0 — Module Ecosystem — **IN PROGRESS** (Tracks 170–181; 180-web cut; tag pending go-ahead)
+
+The catalog becomes an ecosystem: `module update`/`rollback` + keep-2
+retention, catalog schema **v6** `provides` agent-facing surfaces
+(`openai_compatible`/`openai_audio`/`acp_agent`/`mcp_server`) resolved
+via `module://<id>` (opt-in `module_autostart`), npm-pack installs,
+generated config surfaces (owned `agents.list[]`/`tools.mcp` entries,
+fail-closed on conflict), new tenants (`whisper-cpp`, `gemini-cli`,
+`mcp-filesystem`, llama.cpp provides), federated signed indexes on both
+the module catalog (`module_index.indexes[]`) and the market index
+(`market_indexes[]`), the normative spec at
+`docs/specs/module-catalog.md` + author guide, and advisory module-smoke
+CI. Normative spec + author guide: `docs/specs/module-catalog.md`,
+`docs/guides/module-authors.md`; operator docs updated in
+`docs/guides/modules.md`, `local-inference.md`, `external-agents.md`;
+release notes `docs/release-notes/v0.20.0.md`.
