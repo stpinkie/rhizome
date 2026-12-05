@@ -7,6 +7,8 @@ package modules
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"io"
@@ -15,6 +17,9 @@ import (
 	"path/filepath"
 	"strings"
 	"time"
+
+	"github.com/stpinkie/rhizome/pkg/config"
+	"github.com/stpinkie/rhizome/pkg/sigverify"
 )
 
 // remoteCatalogTTL bounds how long a verified remote catalog is trusted
@@ -35,10 +40,13 @@ func (m *Manager) catalogCacheDir() string {
 	return filepath.Join(filepath.Dir(m.root), "catalog-cache")
 }
 
-// mergedEntry pairs a catalog spec with its provenance.
+// mergedEntry pairs a catalog spec with its provenance. source is
+// "embedded" for the baked-in catalog or "index:<name>" for a federated
+// remote index (v0.20.0 Track 176).
 type mergedEntry struct {
 	spec   ModuleSpec
 	remote bool
+	source string
 }
 
 // mergedEntries returns the effective catalog: the embedded set first, then
@@ -48,16 +56,19 @@ func (m *Manager) mergedEntries(ctx context.Context) []mergedEntry {
 	entries := make([]mergedEntry, 0, len(catalog)+8)
 	seen := make(map[string]bool, len(catalog)+8)
 	for _, spec := range catalog {
-		entries = append(entries, mergedEntry{spec: spec})
+		entries = append(entries, mergedEntry{spec: spec, source: "embedded"})
 		seen[spec.ID] = true
 	}
-	remote := m.remoteSpecs(ctx)
-	for _, spec := range remote {
-		if seen[spec.ID] {
+	// First-wins across indexes in configured order; embedded always wins.
+	for _, e := range m.remoteSpecs(ctx) {
+		if seen[e.spec.ID] {
+			m.publish("module.catalog.shadowed", map[string]any{
+				"module": e.spec.ID, "index": e.source,
+			})
 			continue
 		}
-		seen[spec.ID] = true
-		entries = append(entries, mergedEntry{spec: spec, remote: true})
+		seen[e.spec.ID] = true
+		entries = append(entries, e)
 	}
 	return entries
 }
@@ -73,11 +84,11 @@ func (m *Manager) specs() []ModuleSpec {
 }
 
 // lookupSpec resolves a module id against the merged catalog; the second
-// return is the provenance ("embedded"/"remote").
+// return is the provenance ("embedded" or "index:<name>").
 func (m *Manager) lookupSpec(id string) (ModuleSpec, string, bool) {
 	for _, e := range m.mergedEntries(context.Background()) {
 		if e.spec.ID == id {
-			return e.spec, map[bool]string{true: "remote", false: "embedded"}[e.remote], true
+			return e.spec, e.source, true
 		}
 	}
 	return ModuleSpec{}, "", false
@@ -90,57 +101,103 @@ func (m *Manager) LookupSpec(id string) (ModuleSpec, bool) {
 	return spec, ok
 }
 
-// remoteSpecs returns the verified remote catalog's modules, or nil when the
-// index is disabled, unreachable, or untrusted. Trust posture:
-//   - unsigned / bad-signature / wrong-schema content is hard-refused (and a
-//     previously cached catalog is NOT served — tamper evidence outranks
-//     availability);
-//   - a plain fetch failure falls back to the last verified cache, whatever
-//     its age (a signed catalog does not become unsafe because the network
-//     is down), with a module.catalog.stale event.
-func (m *Manager) remoteSpecs(ctx context.Context) []ModuleSpec {
-	idx := m.cfg.ModuleIndex
-	if !idx.Enabled || idx.URL == "" {
+// remoteSpecs fetches every configured index in order and returns verified
+// specs tagged with their index provenance ("index:<name>"). Each index is
+// verified against its own key — empty pubkey means the baked-in release
+// key (first-party). Per-index failures are isolated: a rejected or
+// unreachable index contributes nothing and never blocks the others.
+// Merge precedence (embedded > earlier index > later index, first-wins)
+// is applied by mergedEntries.
+func (m *Manager) remoteSpecs(ctx context.Context) []mergedEntry {
+	indexes := m.cfg.ModuleIndex.EffectiveIndexes()
+	if len(indexes) == 0 {
 		return nil
 	}
-	if data, sig, ok := m.readCatalogCache(remoteCatalogTTL); ok {
-		if specs, err := m.decodeVerifiedCatalog(data, sig); err == nil {
-			return specs
+	var out []mergedEntry
+	for _, idx := range indexes {
+		name := strings.TrimSpace(idx.Name)
+		if name == "" {
+			name = "default"
+		}
+		source := "index:" + name
+		specs, err := m.fetchIndexSpecs(ctx, idx, source)
+		if err != nil {
+			m.publish("module.catalog.rejected", map[string]any{
+				"index": name, "reason": err.Error(),
+			})
+			continue
+		}
+		for _, spec := range specs {
+			out = append(out, mergedEntry{spec: spec, remote: true, source: source})
+		}
+		m.publish("module.catalog.index", map[string]any{
+			"index": name, "modules": len(specs),
+		})
+	}
+	return out
+}
+
+// fetchIndexSpecs downloads, verifies, caches, and parses one index's
+// catalog. Trust failures (bad signature/schema/URL scheme) refuse the
+// index outright; transport failures may serve that index's last verified
+// cache regardless of age.
+func (m *Manager) fetchIndexSpecs(
+	ctx context.Context, idx config.ModuleIndexEntry, source string,
+) ([]ModuleSpec, error) {
+	cacheName := indexCacheName(idx)
+	if data, sig, ok := m.readCatalogCache(cacheName, remoteCatalogTTL); ok {
+		if specs, err := m.decodeVerifiedCatalog(data, sig, idx.Pubkey); err == nil {
+			return specs, nil
 		}
 	}
 	data, sig, err := m.fetchRemoteCatalog(ctx, idx.URL)
 	if err != nil {
-		m.publish("module.catalog.rejected", map[string]any{"reason": err.Error()})
 		// Signature/schema failures refuse outright; transport failures may
 		// serve the last verified cache.
 		if !isTrustFailure(err) {
-			if data, sig, ok := m.readCatalogCache(0); ok {
-				if specs, decErr := m.decodeVerifiedCatalog(data, sig); decErr == nil {
-					m.publish("module.catalog.stale", nil)
-					return specs
+			if data, sig, ok := m.readCatalogCache(cacheName, 0); ok {
+				if specs, decErr := m.decodeVerifiedCatalog(data, sig, idx.Pubkey); decErr == nil {
+					m.publish("module.catalog.stale", map[string]any{"index": source})
+					return specs, nil
 				}
 			}
 		}
-		return nil
+		return nil, err
 	}
-	specs, err := m.decodeVerifiedCatalog(data, sig)
+	specs, err := m.decodeVerifiedCatalog(data, sig, idx.Pubkey)
 	if err != nil {
-		m.publish("module.catalog.rejected", map[string]any{"reason": err.Error()})
-		return nil
+		return nil, err
 	}
-	m.writeCatalogCache(data, sig)
-	shadowed := 0
-	for _, spec := range specs {
-		if _, ok := Lookup(spec.ID); ok {
-			shadowed++
+	m.writeCatalogCache(cacheName, data, sig)
+	return specs, nil
+}
+
+// indexCacheName sanitizes an index entry into a cache directory name —
+// name when set, else a stable slug of the URL.
+func indexCacheName(idx config.ModuleIndexEntry) string {
+	if n := strings.TrimSpace(idx.Name); n != "" {
+		return sanitizeCacheName(n)
+	}
+	sum := sha256.Sum256([]byte(strings.TrimSpace(idx.URL)))
+	return "idx-" + hex.EncodeToString(sum[:])[:12]
+}
+
+// sanitizeCacheName keeps a cache dir name filesystem-safe.
+func sanitizeCacheName(name string) string {
+	var b strings.Builder
+	for _, r := range name {
+		if (r >= 'a' && r <= 'z') || (r >= 'A' && r <= 'Z') ||
+			(r >= '0' && r <= '9') || r == '-' || r == '_' {
+			b.WriteRune(r)
+		} else {
+			b.WriteByte('-')
 		}
 	}
-	m.publish("module.catalog.merged", map[string]any{
-		"remote_total": len(specs),
-		"merged":       len(specs) - shadowed,
-		"shadowed":     shadowed,
-	})
-	return specs
+	out := strings.Trim(b.String(), "-")
+	if out == "" {
+		out = "index"
+	}
+	return out
 }
 
 // catalogTrustError marks catalog errors that mean "content is untrusted" —
@@ -193,8 +250,9 @@ func fetchBounded(ctx context.Context, url string) ([]byte, error) {
 
 // decodeVerifiedCatalog verifies sig over data and parses the envelope.
 // sig is the base64 *text* of the signature, as carried in catalog.json.sig.
-func (m *Manager) decodeVerifiedCatalog(data, sig []byte) ([]ModuleSpec, error) {
-	if err := VerifyCatalogSignature(data, strings.TrimSpace(string(sig))); err != nil {
+// pubkeyB64 selects the per-index key (empty = baked-in release key).
+func (m *Manager) decodeVerifiedCatalog(data, sig []byte, pubkeyB64 string) ([]ModuleSpec, error) {
+	if err := sigverify.VerifyWithKey(data, strings.TrimSpace(string(sig)), pubkeyB64); err != nil {
 		return nil, catalogTrustError{err}
 	}
 	specs, err := parseCatalogEnvelope(data)
@@ -204,10 +262,11 @@ func (m *Manager) decodeVerifiedCatalog(data, sig []byte) ([]ModuleSpec, error) 
 	return specs, nil
 }
 
-// readCatalogCache returns cached catalog + signature bytes when they exist
-// and are younger than maxAge (0 = any age — the stale-serve path).
-func (m *Manager) readCatalogCache(maxAge time.Duration) (data, sig []byte, ok bool) {
-	dir := m.catalogCacheDir()
+// readCatalogCache returns cached catalog + signature bytes for one index
+// when they exist and are younger than maxAge (0 = any age — the
+// stale-serve path).
+func (m *Manager) readCatalogCache(name string, maxAge time.Duration) (data, sig []byte, ok bool) {
+	dir := filepath.Join(m.catalogCacheDir(), name)
 	st, err := os.Stat(filepath.Join(dir, "catalog.json"))
 	if err != nil {
 		return nil, nil, false
@@ -226,14 +285,75 @@ func (m *Manager) readCatalogCache(maxAge time.Duration) (data, sig []byte, ok b
 	return data, sig, true
 }
 
-// writeCatalogCache persists verified catalog + signature bytes.
-func (m *Manager) writeCatalogCache(data, sig []byte) {
-	dir := m.catalogCacheDir()
+// writeCatalogCache persists verified catalog + signature bytes for one
+// index.
+func (m *Manager) writeCatalogCache(name string, data, sig []byte) {
+	dir := filepath.Join(m.catalogCacheDir(), name)
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return
 	}
 	_ = os.WriteFile(filepath.Join(dir, "catalog.json"), data, 0o600)
 	_ = os.WriteFile(filepath.Join(dir, "catalog.json.sig"), sig, 0o600)
+}
+
+// RefreshIndex drops cached catalogs — pass an index name to clear just
+// that index, "" for all. The next lookup refetches and re-verifies.
+func (m *Manager) RefreshIndex(name string) error {
+	root := m.catalogCacheDir()
+	if name != "" {
+		return os.RemoveAll(filepath.Join(root, sanitizeCacheName(name)))
+	}
+	entries, err := os.ReadDir(root)
+	if err != nil {
+		if os.IsNotExist(err) {
+			return nil
+		}
+		return err
+	}
+	for _, e := range entries {
+		if e.IsDir() {
+			_ = os.RemoveAll(filepath.Join(root, e.Name()))
+		}
+	}
+	return nil
+}
+
+// IndexInfo describes one configured catalog index for `module index list`.
+type IndexInfo struct {
+	Name    string `json:"name"`
+	URL     string `json:"url"`
+	Pubkey  string `json:"pubkey,omitempty"` // "builtin" when empty
+	Cached  bool   `json:"cached"`
+	Modules int    `json:"modules,omitempty"`
+}
+
+// ListIndexes reports the effective index configuration plus cache state.
+func (m *Manager) ListIndexes() []IndexInfo {
+	indexes := m.cfg.ModuleIndex.EffectiveIndexes()
+	out := make([]IndexInfo, 0, len(indexes))
+	for _, idx := range indexes {
+		name := strings.TrimSpace(idx.Name)
+		if name == "" {
+			name = "default"
+		}
+		info := IndexInfo{
+			Name:   name,
+			URL:    idx.URL,
+			Pubkey: idx.Pubkey,
+		}
+		if info.Pubkey == "" {
+			info.Pubkey = "builtin"
+		}
+		cacheName := indexCacheName(idx)
+		if data, sig, ok := m.readCatalogCache(cacheName, 0); ok {
+			if specs, err := m.decodeVerifiedCatalog(data, sig, idx.Pubkey); err == nil {
+				info.Cached = true
+				info.Modules = len(specs)
+			}
+		}
+		out = append(out, info)
+	}
+	return out
 }
 
 // redactURL strips any userinfo and query from a URL for error/event text —

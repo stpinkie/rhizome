@@ -58,6 +58,41 @@ func VerifyReleaseSignature(data []byte, sigB64 string) error {
 	return nil
 }
 
+// VerifyWithKey checks sigB64 over data against an explicit base64 Ed25519
+// public key — the per-index key path for federated catalogs (v0.20.0
+// Track 176). An empty pubB64 falls back to the baked-in release key.
+func VerifyWithKey(data []byte, sigB64, pubB64 string) error {
+	pubB64 = strings.TrimSpace(pubB64)
+	var pub ed25519.PublicKey
+	var err error
+	if pubB64 == "" {
+		pub, err = ReleasePubKey()
+	} else {
+		var raw []byte
+		raw, err = base64.StdEncoding.DecodeString(pubB64)
+		if err == nil {
+			if len(raw) != ed25519.PublicKeySize {
+				err = fmt.Errorf("index pubkey: %d bytes, want %d", len(raw), ed25519.PublicKeySize)
+			} else {
+				pub = ed25519.PublicKey(raw)
+			}
+		} else {
+			err = fmt.Errorf("index pubkey: %w", err)
+		}
+	}
+	if err != nil {
+		return err
+	}
+	sig, err := base64.StdEncoding.DecodeString(strings.TrimSpace(sigB64))
+	if err != nil {
+		return fmt.Errorf("catalog signature: %w", err)
+	}
+	if !ed25519.Verify(pub, data, sig) {
+		return errors.New("catalog signature does not verify")
+	}
+	return nil
+}
+
 // SignRelease signs document bytes with a base64-encoded Ed25519 seed and
 // returns the base64 signature. Used by the `module catalog` and
 // `skills index` emit commands during release, and by tests.
