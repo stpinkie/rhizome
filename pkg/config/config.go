@@ -1923,6 +1923,10 @@ type ModelConfig struct {
 	// SessionHeader names an HTTP header that carries the turn's session key
 	// on every request (e.g. "x-opencode-session" for OpenCode Go).
 	SessionHeader string `json:"session_header,omitempty"`
+	// ModuleAutostart opts a module:// api_base binding into starting an
+	// ondemand module on first use. Default off — fetching multi-GB weights
+	// because an agent call resolved a provider is an operator decision.
+	ModuleAutostart bool `json:"module_autostart,omitempty"`
 
 	APIKeys SecureStrings `json:"api_keys,omitzero" yaml:"api_keys,omitempty"` // API authentication keys (multiple keys for failover)
 

@@ -221,6 +221,12 @@ func newStatusCommand() *cobra.Command {
 					fmt.Fprintf(w, "    - %s = %s\n", f.Key, orDefault(val, f.Default))
 				}
 			}
+			for _, p := range info.Spec.Provides {
+				fmt.Fprintf(w, "  provides:  %s\n", p.Type)
+				if p.Endpoint != "" {
+					fmt.Fprintf(w, "    endpoint: %s\n", p.Endpoint)
+				}
+			}
 			if info.Spec.Notes != "" {
 				fmt.Fprintf(w, "  notes:     %s\n", info.Spec.Notes)
 			}

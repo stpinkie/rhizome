@@ -33,13 +33,18 @@ func providerFromModelConfig(mc *config.ModelConfig) TTSProvider {
 		modelID = strings.TrimSpace(mc.Model)
 	}
 
+	apiBase, err := providers.ResolveAPIBase(mc)
+	if err != nil {
+		return nil
+	}
+
 	switch protocol {
 	case "mimo":
-		return NewMimoTTSProvider(mc.APIKey(), providers.ResolveAPIBase(mc), modelID, mc.Proxy)
+		return NewMimoTTSProvider(mc.APIKey(), apiBase, modelID, mc.Proxy)
 	default:
 		return NewOpenAITTSProviderWithOptions(
 			mc.APIKey(),
-			providers.ResolveAPIBase(mc),
+			apiBase,
 			mc.Proxy,
 			modelID,
 			openAITTSOptionsFromModelConfig(mc),

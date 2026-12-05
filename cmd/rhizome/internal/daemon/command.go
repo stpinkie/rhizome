@@ -18,6 +18,7 @@ import (
 	"github.com/stpinkie/rhizome/pkg/gateway"
 	"github.com/stpinkie/rhizome/pkg/logger"
 	"github.com/stpinkie/rhizome/pkg/modules"
+	"github.com/stpinkie/rhizome/pkg/providers"
 	"github.com/stpinkie/rhizome/pkg/rhizome/mesh"
 	"github.com/stpinkie/rhizome/pkg/rhizome/network"
 	"github.com/stpinkie/rhizome/pkg/rhizome/pair"
@@ -283,6 +284,13 @@ func NewDaemonCommand() *cobra.Command {
 				fmt.Fprintf(os.Stderr, "module config warning: %v\n", err)
 			}
 			moduleSup := modules.NewSupervisor(moduleMgr)
+			// module:// api_base resolution rides the daemon's Manager so
+			// provides endpoints see live running-state (and can autostart
+			// ondemand modules for opted-in bindings).
+			providers.SetModuleEndpointResolver(func(moduleID string, autostart bool) (string, error) {
+				return moduleMgr.ResolveProvideEndpoint(
+					modules.ModuleURIScheme+moduleID, modules.ProvideOpenAICompatible, autostart)
+			})
 			// Module stream bridge: protocol-declaring modules get
 			// RHIZOME_BRIDGE_ADDR/TOKEN plus inbound libp2p splicing.
 			// Bound on the node, not the gateway mux, so it works
