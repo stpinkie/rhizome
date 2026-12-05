@@ -1137,6 +1137,49 @@ var catalog = []ModuleSpec{
 			"persists in config.json. The binding runs `node …/gemini.js " +
 			"--acp` (upstream ACP mode).",
 	},
+	{
+		ID: "mcp-filesystem", Name: "MCP filesystem server",
+		Kind:    KindOnDemand,
+		License: "MIT",
+		Description: "Official @modelcontextprotocol/server-filesystem as a " +
+			"tools.mcp stdio server (@modelcontextprotocol/server-filesystem " +
+			"via npm pack). Enabling the module materializes a generated " +
+			"tools.mcp.servers entry; disable/uninstall removes it. Requires " +
+			"Node.js/npm on PATH at install time.",
+		Install: InstallSpec{
+			Method:      "npm",
+			NpmPackage:  "@modelcontextprotocol/server-filesystem",
+			Binary:      "mcp-server-filesystem",
+			TagTemplate: "{version}",
+			Releases: []ReleasePin{
+				{
+					Version: "2.4.1",
+					// dist.integrity of @modelcontextprotocol/server-filesystem@2.4.1.
+					NpmIntegrity: "sha512-77Az42zbdj97BPS+3d0gGc74BoYxhR/tY1SodV7VjhZRbJt8PTeQtZfPOZncXXOVuUc8rY+BdFgIeaFwo8IzZg==",
+				},
+			},
+		},
+		ConfigFields: []ConfigField{
+			{
+				Key:     "serve_dir",
+				Label:   "Directory tree the server may access (server argv)",
+				Default: "{module_dir}/data",
+			},
+		},
+		Provides: []ProvideSpec{
+			{
+				Type:    ProvideMCPServer,
+				Command: []string{"node", "{module_dir}/{version}/package/dist/index.js", "{serve_dir}"},
+				Env:     map[string]string{},
+			},
+		},
+		Notes: "npm-pack install with dist.integrity verification (same " +
+			"contract as gemini-cli). Enabling writes tools.mcp.servers." +
+			"\"mcp-filesystem\" (generated_by marker; fail-closed on " +
+			"foreign same-name entries). serve_dir defaults to a module-local " +
+			"data dir — point it at a workspace subtree to share files with " +
+			"agents. The server speaks MCP over stdio.",
+	},
 }
 
 // Catalog returns the static list of companion modules.

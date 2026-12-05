@@ -126,35 +126,49 @@ func (m *Manager) provideEnv(
 	return plain, secrets, nil
 }
 
-// syncModuleProvides reconciles agents.list generated entries for one
-// module: enabled → materialize each acp_agent provide; always → drop this
-// module's generated entries that are no longer declared (disable,
-// uninstall, or spec changed). No-op for read-only managers (saveFn nil).
+// syncModuleProvides reconciles generated config entries for one module:
+// enabled → materialize each acp_agent (agents.list) and mcp_server
+// (tools.mcp.servers) provide; always → drop this module's generated
+// entries that are no longer declared (disable, uninstall, or spec
+// changed). No-op for read-only managers (saveFn nil).
 func (m *Manager) syncModuleProvides(spec ModuleSpec, enabled bool) error {
 	if m.saveFn == nil || m.cfg == nil {
 		return nil
 	}
-	expected := map[string]bool{}
+	expectedAgents := map[string]bool{}
+	expectedServers := map[string]bool{}
 	if enabled {
 		for _, p := range acpAgentProvides(spec) {
 			agentID := strings.TrimSpace(p.AgentID)
 			if agentID == "" {
 				return fmt.Errorf("module %q: provides.acp_agent requires agent_id", spec.ID)
 			}
-			expected[agentID] = true
+			expectedAgents[agentID] = true
 			if err := m.materializeACPAgent(spec, p); err != nil {
+				return err
+			}
+		}
+		for _, p := range mcpServerProvides(spec) {
+			name := mcpServerName(spec, p)
+			expectedServers[name] = true
+			if err := m.materializeMCPServer(spec, p); err != nil {
 				return err
 			}
 		}
 	}
 	kept := m.cfg.Agents.List[:0]
 	for _, a := range m.cfg.Agents.List {
-		if a.GeneratedBy == spec.ID && !expected[a.ID] {
+		if a.GeneratedBy == spec.ID && !expectedAgents[a.ID] {
 			continue
 		}
 		kept = append(kept, a)
 	}
 	m.cfg.Agents.List = kept
+	for name, srv := range m.cfg.Tools.MCP.Servers {
+		if srv.GeneratedBy == spec.ID && !expectedServers[name] {
+			delete(m.cfg.Tools.MCP.Servers, name)
+		}
+	}
 	return nil
 }
 
@@ -209,6 +223,28 @@ func (m *Manager) ReconcileProvides() error {
 		kept = append(kept, a)
 	}
 	m.cfg.Agents.List = kept
+	for name, srv := range m.cfg.Tools.MCP.Servers {
+		if srv.GeneratedBy == "" {
+			continue
+		}
+		spec, ok := enabled[srv.GeneratedBy]
+		if !ok {
+			delete(m.cfg.Tools.MCP.Servers, name)
+			changed = true
+			continue
+		}
+		declared := false
+		for _, p := range mcpServerProvides(spec) {
+			if mcpServerName(spec, p) == name {
+				declared = true
+				break
+			}
+		}
+		if !declared {
+			delete(m.cfg.Tools.MCP.Servers, name)
+			changed = true
+		}
+	}
 	if changed {
 		return m.save()
 	}

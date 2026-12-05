@@ -2762,11 +2762,21 @@ type MCPServerConfig struct {
 	URL string `json:"url,omitempty"`
 	// Headers are HTTP headers to send with requests (sse/http only)
 	Headers map[string]string `json:"headers,omitempty"`
+	// EnvSecrets maps env var names to secret references resolved at spawn
+	// time — "module:<module-id>:<field-key>" reads the module's stored
+	// secret (v0.20.0 Track 175 generated servers). Values never persist
+	// in config.json; an unresolvable reference fails the spawn.
+	EnvSecrets map[string]string `json:"env_secrets,omitempty"`
 	// EnvOnly restricts the child process to the declared env (plus a minimal
 	// system base) instead of inheriting the daemon's full environment. Used
 	// for ACP session-declared servers; operator-configured servers keep the
 	// inherited environment.
 	EnvOnly bool `json:"env_only,omitempty"`
+	// GeneratedBy marks entries materialized from a module's
+	// provides.mcp_server declaration (v0.20.0 Track 175). The owning
+	// module refreshes the entry on enable/reconcile and removes it on
+	// disable/uninstall; hand-edited entries never carry this marker.
+	GeneratedBy string `json:"generated_by,omitempty"`
 }
 
 // MCPServeConfig configures `rhizome mcp serve` (Rhizome as MCP server).
