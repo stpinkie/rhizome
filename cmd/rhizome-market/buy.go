@@ -330,8 +330,9 @@ func (pm *purchaseMgr) resolveProvider(
 			}
 		}
 	}
-	if idx, _, ierr := pm.fetchIndex(ctx); ierr == nil && idx != nil {
-		for _, pr := range idx.Providers {
+	if providers, _, ierr := pm.fetchIndexes(ctx); ierr == nil {
+		for _, ip := range providers {
+			pr := ip.Provider
 			if pr.PeerID != pid {
 				continue
 			}

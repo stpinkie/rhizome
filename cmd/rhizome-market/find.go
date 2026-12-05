@@ -93,9 +93,14 @@ func (pm *purchaseMgr) runFind(ctx context.Context, query string) (any, error) {
 	resp := map[string]any{
 		"source": source, "providers": rows,
 	}
-	if mc := pm.cfg.Load(); mc != nil && mc.indexEnabled && mc.indexURL != "" {
-		resp["index_url"] = mc.indexURL
-		resp["stale"] = indexStale
+	if mc := pm.cfg.Load(); mc != nil {
+		if eps := mc.effectiveIndexes(); len(eps) > 0 {
+			if len(eps) == 1 {
+				resp["index_url"] = eps[0].URL
+			}
+			resp["index_count"] = len(eps)
+			resp["stale"] = indexStale
+		}
 	}
 	return resp, nil
 }
@@ -128,17 +133,18 @@ func (pm *purchaseMgr) findRows(
 	seenPeer := map[string]bool{} // dedup across tiers by peer_id
 	indexStale := false
 
-	// Tier 1 — the curated index. A tier only registers in `sources` when
-	// it produced a row — otherwise `source` mislabels empty tiers.
-	if mc.indexEnabled && mc.indexURL != "" {
-		idx, stale, err := pm.fetchIndex(ctx)
+	// Tier 1 — the curated indexes (federated; first-index-wins dedup by
+	// provider peer id). A tier only registers in `sources` when it
+	// produced a row — otherwise `source` mislabels empty tiers.
+	if len(mc.effectiveIndexes()) > 0 {
+		providers, stale, err := pm.fetchIndexes(ctx)
 		if err != nil {
 			return nil, nil, false, buyErr("index_unavailable", "%s", err)
 		}
 		indexStale = stale
 		emitted := false
-		for i := range idx.Providers {
-			pr := &idx.Providers[i]
+		for _, ip := range providers {
+			pr := &ip.Provider
 			var a advert
 			if json.Unmarshal(pr.Advert, &a) != nil {
 				continue
@@ -161,6 +167,9 @@ func (pm *purchaseMgr) findRows(
 				emitted = true
 				row := pm.projectRow(&a, o, pid, addr, "index", false, stale, now)
 				row.Attestations = pr.AttestationKinds()
+				// Non-first-party indexes (custom curator key) mark their
+				// rows unvetted — same honesty flag the DHT tier uses.
+				row.Unvetted = ip.Unvetted
 				rows = append(rows, row)
 			}
 			if matched {
@@ -319,18 +328,87 @@ func (pm *purchaseMgr) projectRow(
 	return row
 }
 
-// fetchIndex retrieves + verifies <index_url>/index.json{,.sig}, using the
-// 1 h cache and serving stale on fetch/verify failure. A fetched index
-// whose seq regresses below the cached seq is a rollback — refused outright
-// (tamper evidence); an index past its own expires_at is served stale.
+// fetchIndex is the single-index view kept for callers/tests that only
+// know the legacy singular config: it fetches the first effective
+// endpoint and returns its raw index document.
 func (pm *purchaseMgr) fetchIndex(
 	ctx context.Context,
 ) (*marketindex.Index, bool, error) {
 	mc := pm.cfg.Load()
-	if mc == nil || mc.indexURL == "" {
+	eps := mc.effectiveIndexes()
+	if len(eps) == 0 {
 		return nil, false, buyErr("index_disabled", "market_index_url unset")
 	}
-	cachePath := filepath.Join(pm.moduleDir, indexCacheFile)
+	return pm.fetchIndexEndpoint(ctx, eps[0])
+}
+
+// indexedProvider pairs an index row with its index's trust posture —
+// Unvetted marks rows from non-first-party indexes (custom curator key).
+type indexedProvider struct {
+	Provider marketindex.IndexProvider
+	Unvetted bool
+}
+
+// fetchIndexes retrieves + verifies every configured index and merges
+// providers deduped by peer id — first index in config order wins.
+// Per-index failures are isolated: an unreachable/rejected index is
+// skipped (audited); only when every index fails does the call error.
+// The stale flag is true when any contributing index served stale.
+func (pm *purchaseMgr) fetchIndexes(
+	ctx context.Context,
+) ([]indexedProvider, bool, error) {
+	mc := pm.cfg.Load()
+	eps := mc.effectiveIndexes()
+	if mc == nil || len(eps) == 0 {
+		return nil, false, buyErr("index_disabled", "no market indexes configured")
+	}
+	var out []indexedProvider
+	seen := map[string]bool{}
+	stale := false
+	var firstErr error
+	for _, ep := range eps {
+		idx, epStale, err := pm.fetchIndexEndpoint(ctx, ep)
+		if err != nil {
+			pm.audit.log("market.index.fetch_failed", map[string]any{
+				"index": ep.Name, "error": err.Error(),
+			})
+			if firstErr == nil {
+				firstErr = err
+			}
+			continue
+		}
+		if epStale {
+			stale = true
+		}
+		// First-party = the baked release key (empty pubkey); anything
+		// else is a third-party curator whose rows carry unvetted.
+		unvetted := strings.TrimSpace(ep.Pubkey) != ""
+		for i := range idx.Providers {
+			pid := idx.Providers[i].PeerID
+			if pid == "" || seen[pid] {
+				continue
+			}
+			seen[pid] = true
+			out = append(out, indexedProvider{
+				Provider: idx.Providers[i], Unvetted: unvetted,
+			})
+		}
+	}
+	if len(out) == 0 && firstErr != nil {
+		return nil, false, firstErr
+	}
+	return out, stale, nil
+}
+
+// fetchIndexEndpoint retrieves + verifies <url>/index.json{,.sig} for one
+// endpoint, using a per-index 1 h cache and serving stale on
+// fetch/verify failure. A fetched index whose seq regresses below the
+// cached seq is a rollback — refused outright (tamper evidence); an index
+// past its own expires_at is served stale.
+func (pm *purchaseMgr) fetchIndexEndpoint(
+	ctx context.Context, ep marketIndexEndpoint,
+) (*marketindex.Index, bool, error) {
+	cachePath := filepath.Join(pm.moduleDir, indexCacheName(ep)+".json")
 	cached := readIndexCache(cachePath)
 
 	// Fresh cache hit: under TTL and not self-expired → serve without a
@@ -340,11 +418,12 @@ func (pm *purchaseMgr) fetchIndex(
 		return cached.Index, false, nil
 	}
 
-	idx, err := pm.fetchIndexFresh(ctx, mc.indexURL, mc.indexPubKey)
+	idx, err := pm.fetchIndexFresh(ctx, ep.URL, ep.Pubkey)
 	if err != nil {
 		if cached != nil {
 			pm.audit.log("market.index.stale_serve", map[string]any{
-				"error": err.Error(), "age_s": pm.nowFn().Sub(cached.FetchedAt).Seconds(),
+				"index": ep.Name, "error": err.Error(),
+				"age_s": pm.nowFn().Sub(cached.FetchedAt).Seconds(),
 			})
 			return cached.Index, true, nil
 		}
@@ -354,7 +433,7 @@ func (pm *purchaseMgr) fetchIndex(
 	// the last cached seq — a regression means the history was rewritten.
 	if cached != nil && idx.Seq < cached.Index.Seq {
 		pm.audit.log("market.index.seq_regressed", map[string]any{
-			"fetched_seq": idx.Seq, "cached_seq": cached.Index.Seq,
+			"index": ep.Name, "fetched_seq": idx.Seq, "cached_seq": cached.Index.Seq,
 		})
 		return cached.Index, true, nil
 	}
@@ -363,6 +442,15 @@ func (pm *purchaseMgr) fetchIndex(
 	}
 	// Self-expired index serves stale — usable, but every row flags it.
 	return idx, idx.Expired(pm.nowFn()), nil
+}
+
+// indexCacheName maps an endpoint to its cache file stem — "default" keeps
+// the historical index-cache.json name so existing caches carry over.
+func indexCacheName(ep marketIndexEndpoint) string {
+	if ep.Name == "default" {
+		return indexCacheFile[:len(indexCacheFile)-len(".json")]
+	}
+	return "index-cache-" + ep.Name
 }
 
 // fetchIndexFresh downloads and verifies the index document + signature.
