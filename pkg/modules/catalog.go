@@ -987,6 +987,101 @@ var catalog = []ModuleSpec{
 			"CUDA is deferred (companion cudart archive); on macOS the CPU " +
 			"module's binaries already carry Metal.",
 	},
+	{
+		ID: "whisper-cpp", Name: "whisper.cpp server",
+		Kind:    KindOnDemand,
+		License: "MIT",
+		Description: "Local speech-to-text via whisper-server " +
+			"(ggml-org/whisper.cpp). On-demand module: `module start` " +
+			"launches the server once. Provides openai_audio: model configs " +
+			"with api_base module://whisper-cpp resolve to the server's " +
+			"transcription endpoint for voice transcription.",
+		// Upstream ships whisper-bin-{ubuntu-x64|ubuntu-arm64}.tar.gz
+		// (nested whisper-bin-ubuntu-*/ dir) and whisper-bin-{x64|arm64}.zip
+		// (flat Release/ dir). No macOS server binaries — only an xcframework.
+		Platforms: []string{
+			"linux/amd64", "linux/arm64", "windows/amd64",
+		},
+		Install: InstallSpec{
+			Method:      "github-release",
+			Repo:        "ggml-org/whisper.cpp",
+			TagTemplate: "{version}",
+			AssetTemplates: map[string]string{
+				"linux":   "whisper-bin-ubuntu-{goarch}.tar.gz",
+				"windows": "whisper-bin-{goarch}.zip",
+			},
+			ArchAliases: map[string]string{"amd64": "x64"},
+			Binary:      "whisper-server",
+			BinaryPath:  "whisper-bin-ubuntu-{goarch}/whisper-server",
+			BinaryPaths: map[string]string{
+				// Windows zip ships Release/whisper-server.exe flat.
+				"windows": "Release/whisper-server",
+			},
+			// GGUF whisper weights (e.g. ggml-base.bin / ggml-small.bin) —
+			// digest-pinned like the llama.cpp model fetch.
+			Fetch: []FetchSpec{
+				{
+					URL:      "{model_url}",
+					SHA256:   "{model_sha256}",
+					Dest:     "{model_path}",
+					Required: true,
+				},
+			},
+			Releases: []ReleasePin{
+				{
+					Version: "b5907",
+					SHA256: map[string]string{
+						"linux/amd64":   "a6199027fe5b4239c84171d2bca4c0ff44ec86a515494d5a39b237b212d429bd",
+						"linux/arm64":   "da2e86ac058e1db0281167355428665b82c0d92e4506d186a3894bec55ceefef",
+						"windows/amd64": "ecca07b277d943e9b9f4712856a144b857271a6b333104e511e1988e80db582b",
+					},
+				},
+			},
+		},
+		Run:    RunSpec{Workdir: "."},
+		Health: HealthSpec{Type: "tcp", Target: "127.0.0.1:{port}"},
+		ConfigFields: []ConfigField{
+			{
+				Key:      "model_url",
+				Label:    "Model weights URL (https://… — ggml-*.bin, fetched once, digest-verified)",
+				Secret:   true, // URLs may embed a signed token — treat as sensitive
+				Required: true,
+			},
+			{
+				Key:      "model_sha256",
+				Label:    "Model weights sha256 (lowercase hex — fetch refuses on mismatch)",
+				Required: true,
+			},
+			{
+				Key:     "model_path",
+				Label:   "On-disk model path (fetch destination + --model arg)",
+				Arg:     "model",
+				Default: "{module_dir}/models/model.bin",
+			},
+			{Key: "host", Label: "Bind address", Arg: "host", Default: "127.0.0.1"},
+			{Key: "port", Label: "Listen port (loopback)", Arg: "port", Default: "8080"},
+			{Key: "threads", Label: "CPU threads (unset = whisper-server default)", Arg: "threads"},
+			{Key: "language", Label: "Language code (e.g. en; unset = auto-detect)", Arg: "language"},
+			{
+				Key:   "extra_args",
+				Label: "Extra whisper-server args (whitespace-separated, appended verbatim)",
+				Split: true,
+			},
+		},
+		Provides: []ProvideSpec{
+			{
+				Type:     ProvideOpenAIAudio,
+				Endpoint: "http://127.0.0.1:{port}/inference",
+			},
+		},
+		Notes: "whisper-server exposes POST /inference (multipart file + " +
+			"response-format=json), not the OpenAI /v1/audio/transcriptions " +
+			"shape — the openai_audio provide endpoint carries the full path " +
+			"and pkg/audio/asr selects WhisperServerTranscriber for " +
+			"module:// api_base configs. No macOS server binaries ship in " +
+			"this release (xcframework only); windows/arm64 exists upstream " +
+			"as win-cpu-arm64.zip but the single alias map cannot express it.",
+	},
 }
 
 // Catalog returns the static list of companion modules.
