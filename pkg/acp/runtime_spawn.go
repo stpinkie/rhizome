@@ -150,7 +150,11 @@ func spawnSandboxIO(
 	cmd := exec.CommandContext(context.Background(), resolved, binding.Args...)
 	cmd.Dir = root
 	cmd.Env = os.Environ()
-	for k, v := range binding.Env {
+	env, err := ResolvedEnv(binding)
+	if err != nil {
+		return nil, fmt.Errorf("acp agent %q env: %w", agentID, err)
+	}
+	for k, v := range env {
 		cmd.Env = append(cmd.Env, k+"="+v)
 	}
 
@@ -409,13 +413,17 @@ func containerRunArgs(
 		args = append(args, "--cpus", strconv.FormatFloat(cc.Cpus, 'f', -1, 64))
 	}
 	// Deterministic argv order for the env and args surfaces.
-	envKeys := make([]string, 0, len(binding.Env))
-	for k := range binding.Env {
+	resolvedEnv, err := ResolvedEnv(binding)
+	if err != nil {
+		return nil, err
+	}
+	envKeys := make([]string, 0, len(resolvedEnv))
+	for k := range resolvedEnv {
 		envKeys = append(envKeys, k)
 	}
 	sort.Strings(envKeys)
 	for _, k := range envKeys {
-		args = append(args, "-e", k+"="+binding.Env[k])
+		args = append(args, "-e", k+"="+resolvedEnv[k])
 	}
 	if cwd := strings.TrimSpace(binding.Cwd); cwd != "" {
 		args = append(args, "-w", cwd)

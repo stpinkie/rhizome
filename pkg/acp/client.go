@@ -731,7 +731,11 @@ func spawnExecIO(agentID string, binding *config.ACPAgentConfig, dir string) (*p
 	cmd := exec.CommandContext(context.Background(), resolved, binding.Args...)
 	cmd.Dir = dir
 	cmd.Env = os.Environ()
-	for k, v := range binding.Env {
+	env, err := ResolvedEnv(binding)
+	if err != nil {
+		return nil, fmt.Errorf("acp agent %q env: %w", agentID, err)
+	}
+	for k, v := range env {
 		cmd.Env = append(cmd.Env, k+"="+v)
 	}
 

@@ -11,14 +11,16 @@ import (
 	"os"
 	"path/filepath"
 	"sort"
+	"strings"
 	"time"
 )
 
 // managedInstallMethods are the install methods `update`/`rollback` can
-// move a `current` pointer across. "config" has no versions; "detect" and
-// "npm" do not (yet) produce managed version dirs.
+// move a `current` pointer across. "config" has no versions; "detect"
+// produces no version dirs. "npm" packs produce the same
+// <id>/<version>/ layout as github-release.
 func managedInstallMethod(method string) bool {
-	return method == "github-release"
+	return method == "github-release" || method == "npm"
 }
 
 // versionDirs returns the on-disk version directories under a module's
@@ -67,13 +69,19 @@ func (m *Manager) InstalledVersions(id string) ([]string, error) {
 	return m.versionDirs(id)
 }
 
-// latestReleaseForPlatform returns the newest pinned release that has a
-// digest for the current platform — the effective "latest" an update can
-// install here. Catalog order is newest-last, so scan backwards.
+// latestReleaseForPlatform returns the newest pinned release installable
+// here — for github-release a platform digest, for npm an npm_integrity
+// pin. Catalog order is newest-last, so scan backwards.
 func latestReleaseForPlatform(spec ModuleSpec) (ReleasePin, bool) {
 	platform := Platform()
 	for i := len(spec.Install.Releases) - 1; i >= 0; i-- {
 		r := spec.Install.Releases[i]
+		if spec.Install.Method == "npm" {
+			if strings.TrimSpace(r.NpmIntegrity) != "" {
+				return r, true
+			}
+			continue
+		}
 		if d, _ := r.Digest(platform); d != "" {
 			return r, true
 		}
@@ -115,7 +123,7 @@ type UpdateResult struct {
 
 // Update installs a module release and moves `current` to it. version ""
 // or "latest" selects the newest pin for this platform. Only managed
-// install methods (github-release) are updatable. When the module is
+// install methods (github-release, npm) are updatable. When the module is
 // running under the daemon it is restarted onto the new version, and
 // on-disk versions are garbage-collected to keep-2 (current + newest
 // previous).

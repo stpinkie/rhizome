@@ -115,12 +115,16 @@ func authSatisfiable(
 ) error {
 	switch {
 	case am.EnvVar != nil:
+		env, envErr := ResolvedEnv(binding)
+		if envErr != nil {
+			return envErr
+		}
 		var missing []string
 		for _, v := range am.EnvVar.Vars {
 			if v.Optional {
 				continue
 			}
-			if binding == nil || binding.Env[v.Name] == "" {
+			if binding == nil || env[v.Name] == "" {
 				missing = append(missing, v.Name)
 			}
 		}
