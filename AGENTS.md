@@ -320,10 +320,42 @@ Market panel renders all four; peer detail shows market outcomes off
 `PeerScoreView.outcomes` (`market_buy`/`market_sell`, `value_hash`
 commitments — never raw amounts).
 
+v0.20.0 (Module Ecosystem, Tracks 170–181) added lifecycle + agent surfaces:
+`module update`/`rollback` with keep-2 retention (`installed_versions`/
+`latest_version`/`update_available` on Info; managed methods only —
+`github-release`/`npm`), `install.method "npm"` (`npm pack` → pinned
+`dist.integrity` sha512 → extract under `<id>/<version>/`; needs node),
+and catalog schema **v6** `provides` declarations
+(`openai_compatible`/`openai_audio`/`acp_agent`/`mcp_server` — consumers
+resolve by type, never module id; unknown types ignored). `api_base:
+"module://<id>"` resolves through `providers.ResolveProvideAPIBase` —
+disabled/stopped module is an error naming it, `module_autostart`
+(default off) opts into starting ondemand modules; `acp_agent`/
+`mcp_server` provides materialize daemon-owned generated `agents.list[]`/
+`tools.mcp` entries (fail closed on same-id conflict; `env_secrets`
+resolve via `acp.SetEnvSecretResolver`). Tenants: `whisper-cpp`
+(`provides openai_audio`, digest-pinned `fetch` weights), `gemini-cli`
+(npm-packed `acp_agent`), `mcp-filesystem` (npm-packed `mcp_server`),
+llama.cpp entries declare `provides openai_compatible`. Federation:
+`module_index.indexes[] {name,url,pubkey}` (singular `url` back-compat;
+inline pubkey required for non-first-party; merge embedded > indexes
+first-wins; per-index verified caches; `module index list|refresh`;
+daemon `GET /modules/indexes` + `POST /modules/indexes
+{"action":"refresh","index":"name"}` under the reserved `indexes` id).
+Market side (economy tag): `market_indexes[]` JSON field
+`{name,url,pubkey}` pluralizes `market_index_*` — per-endpoint signed
+fetch/merge/dedup by provider peer id, `unvetted` on non-first-party
+rows. Spec: `docs/specs/module-catalog.md`; author guide:
+`docs/guides/module-authors.md`; smoke CI: `module-smoke.yml`
+(advisory, weekly).
+
 - `rhizome module list` — catalog modules with kind/status/enabled (`--json`).
 - `rhizome module status <id>` — detail: version, pid, restarts, missing fields, health.
 - `rhizome module install <id> [--version v]` — download, sha256-verify, extract.
 - `rhizome module uninstall <id>` — remove the module directory.
+- `rhizome module update [<id>|--all] [--check] [--version v]` — newest catalog pin → install → flip `current` → restart-if-running (managed methods; daemonless for stopped modules).
+- `rhizome module rollback <id>` — flip `current` to the previous retained version.
+- `rhizome module index list|refresh [name]` — federated catalog indexes + verified-cache state/refresh.
 - `rhizome module enable|disable <id>` — set `modules.<id>.enabled` (daemon-kind modules autostart with the daemon).
 - `rhizome module start|stop|restart <id>` — lifecycle via the running daemon (daemon required).
 - `rhizome module logs <id> [--tail N]` — bounded stdout/stderr logs under the module dir.
@@ -335,8 +367,10 @@ commitments — never raw amounts).
 
 Daemon endpoints (bearer auth): `GET /modules`, `GET /modules/<id>`,
 `GET /modules/<id>/logs?tail=N`, `POST /modules/<id>` `{action,
-version}` (actions include `verify`), `PUT /modules/<id>/fields`,
-`PUT /modules/<id>/secrets`.
+version}` (actions include `verify`, `update`, `rollback`),
+`PUT /modules/<id>/fields`, `PUT /modules/<id>/secrets`,
+`GET /modules/indexes`, `POST /modules/indexes` `{action:"refresh",
+index}` (reserved `indexes` id — catalog federation, not a module).
 Launcher mirrors them under `/api/modules*` with a local fallback for
 reads/config/install/verify when no daemon runs. Events: `module.installed`,
 `module.uninstalled`, `module.started`, `module.stopped`, `module.crashed`,

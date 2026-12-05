@@ -770,6 +770,7 @@
         "export_redact": "true",
         "export_require_review": "prompt",
         "market_index_enabled": "false",
+        "market_indexes": "",
         "buyer_address": "",
         "buy_auto_release": "true",
         "settlement_signer": "approval",
@@ -798,12 +799,38 @@
         "flash_attn": "true",
         "extra_args": ""
       }
+    },
+    "whisper-cpp": {
+      "_comment": "Local speech-to-text (ondemand). provides openai_audio → model_list api_base \"module://whisper-cpp\". model_url/model_sha256 required (digest-pinned weights fetch). See docs/guides/local-inference.md.",
+      "enabled": false,
+      "fields": {
+        "model_sha256": "",
+        "model_path": "{module_dir}/models/model.bin",
+        "host": "127.0.0.1",
+        "port": "8080",
+        "threads": "",
+        "language": "",
+        "extra_args": ""
+      }
+    },
+    "gemini-cli": {
+      "_comment": "Gemini CLI wrapped as an ACP agent (ondemand, npm install — needs node/npm). provides acp_agent → generated agents.list entry. api_key is a secret: `module set --secret gemini-cli api_key=…`. See docs/guides/external-agents.md.",
+      "enabled": false,
+      "fields": {}
+    },
+    "mcp-filesystem": {
+      "_comment": "Official MCP filesystem server via npm (ondemand). provides mcp_server → generated tools.mcp stdio entry rooted at serve_dir. See docs/guides/external-agents.md.",
+      "enabled": false,
+      "fields": {
+        "serve_dir": "{module_dir}/data"
+      }
     }
   },
   "module_index": {
-    "_comment": "Optional signed remote module catalog (sibling of modules — not a module id). Fetches <url>/catalog.json + .sig, Ed25519-verified against the baked-in release key, 1h verified cache; embedded entries win collisions, unsigned/bad-sig refused outright.",
+    "_comment": "Optional signed remote module catalogs (sibling of modules — not a module id). Singular url = one first-party index; indexes[] federates several — embedded entries win collisions, first index wins among remotes, third-party indexes must pin an inline Ed25519 pubkey. Verified catalogs cache 1h; transport failures serve the last verified copy, bad signatures refuse the index. See docs/specs/module-catalog.md.",
     "enabled": false,
-    "url": "https://github.com/stpinkie/rhizome/releases/latest/download"
+    "url": "https://github.com/stpinkie/rhizome/releases/latest/download",
+    "indexes": []
   },
   "gateway": {
     "_comment": "Default log level is set to 'fatal'. Other available options are 'debug', 'info', 'warn' and 'error'.",
