@@ -339,6 +339,9 @@ func (m *Manager) Enable(id string, enabled bool) error {
 	mc := m.cfg.Modules[id]
 	mc.Enabled = enabled
 	m.cfg.Modules[id] = mc
+	if err := m.syncModuleProvides(spec, enabled); err != nil {
+		return err
+	}
 	if err := m.save(); err != nil {
 		return err
 	}
@@ -442,7 +445,13 @@ func (m *Manager) Install(ctx context.Context, id, version string) error {
 	if !spec.Supports(Platform()) {
 		return fmt.Errorf("module %q is not supported on %s", id, Platform())
 	}
-	if err := m.installRelease(ctx, spec, version); err != nil {
+	var err error
+	if spec.Install.Method == "npm" {
+		err = m.installNpm(ctx, spec, version)
+	} else {
+		err = m.installRelease(ctx, spec, version)
+	}
+	if err != nil {
 		return err
 	}
 	if err := m.rotateBridgeToken(spec); err != nil {
@@ -474,6 +483,15 @@ func (m *Manager) Uninstall(id string) error {
 	}
 	if err := os.RemoveAll(m.Dir(id)); err != nil {
 		return err
+	}
+	spec, _, _ := m.lookupSpec(id)
+	if err := m.syncModuleProvides(spec, false); err != nil {
+		return err
+	}
+	if m.saveFn != nil {
+		if err := m.save(); err != nil {
+			return err
+		}
 	}
 	m.publish("module.uninstalled", map[string]any{"module": id})
 	return nil

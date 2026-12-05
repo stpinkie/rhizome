@@ -1256,6 +1256,11 @@ type AgentConfig struct {
 	Skills    []string          `json:"skills,omitempty"`
 	Subagents *SubagentsConfig  `json:"subagents,omitempty"`
 	ACP       *ACPAgentConfig   `json:"acp,omitempty"`
+	// GeneratedBy marks entries materialized from a module's
+	// provides.acp_agent declaration (v0.20.0 Track 174). The owning module
+	// refreshes the entry on enable/reconcile and removes it on
+	// disable/uninstall; hand-edited entries never carry this marker.
+	GeneratedBy string `json:"generated_by,omitempty"`
 }
 
 // ACPAgentConfig binds an agent id to an external Agent Client Protocol
@@ -1283,6 +1288,11 @@ type ACPAgentConfig struct {
 	// Mode requests session/set_mode with this id after session creation
 	// when the agent advertises it; unadvertised ids warn and continue.
 	Mode string `json:"mode,omitempty"`
+	// EnvSecrets maps env var names to secret references resolved at spawn
+	// time — "module:<module-id>:<field-key>" reads the module's stored
+	// secret (v0.20.0 Track 174 generated bindings). Values never persist
+	// in config.json; an unresolvable reference fails the spawn.
+	EnvSecrets map[string]string `json:"env_secrets,omitempty"`
 	// Remote binds this agent to an ACP server on a trusted mesh peer
 	// (peer ID or full multiaddr) over /rhizome/acp/1.0.0 instead of a
 	// local command. Command/Args/Env/Cwd are ignored when set.

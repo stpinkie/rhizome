@@ -13,6 +13,7 @@ import (
 
 	"github.com/stpinkie/rhizome/cmd/rhizome/internal"
 	"github.com/stpinkie/rhizome/pkg"
+	"github.com/stpinkie/rhizome/pkg/acp"
 	"github.com/stpinkie/rhizome/pkg/config"
 	runtimeevents "github.com/stpinkie/rhizome/pkg/events"
 	"github.com/stpinkie/rhizome/pkg/gateway"
@@ -291,6 +292,12 @@ func NewDaemonCommand() *cobra.Command {
 				return moduleMgr.ResolveProvideEndpoint(
 					modules.ModuleURIScheme+moduleID, provideType, autostart)
 			})
+			// Generated agents.list bindings (provides.acp_agent) resolve
+			// their env_secrets through the module manager at ACP spawn.
+			acp.SetEnvSecretResolver(moduleMgr.ResolveEnvSecret)
+			if err := moduleMgr.ReconcileProvides(); err != nil {
+				fmt.Fprintf(os.Stderr, "module provides reconcile warning: %v\n", err)
+			}
 			// Module stream bridge: protocol-declaring modules get
 			// RHIZOME_BRIDGE_ADDR/TOKEN plus inbound libp2p splicing.
 			// Bound on the node, not the gateway mux, so it works

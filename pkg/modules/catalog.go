@@ -65,6 +65,11 @@ type ReleasePin struct {
 	Build   string            `json:"build,omitempty"`  // extra asset-name component (e.g. commit hash)
 	SHA256  map[string]string `json:"sha256,omitempty"` // "goos/goarch" → lowercase hex digest
 	SHA512  map[string]string `json:"sha512,omitempty"` // "goos/goarch" → lowercase hex digest
+	// NpmIntegrity pins the npm tarball for install.method "npm" — the
+	// package's dist.integrity value verbatim ("sha512-<base64>"), platform-
+	// independent since `npm pack` produces one artifact. Empty means the
+	// pin is not installable via npm.
+	NpmIntegrity string `json:"npm_integrity,omitempty"`
 	// Signature optionally declares an upstream cryptographic signature for
 	// the release artifact (catalog schema v3). The pinned digest remains
 	// the mandatory floor — a signature adds provenance, not a replacement
@@ -1081,6 +1086,56 @@ var catalog = []ModuleSpec{
 			"module:// api_base configs. No macOS server binaries ship in " +
 			"this release (xcframework only); windows/arm64 exists upstream " +
 			"as win-cpu-arm64.zip but the single alias map cannot express it.",
+	},
+	{
+		ID: "gemini-cli", Name: "Gemini CLI (ACP agent)",
+		Kind:    KindOnDemand,
+		License: "Apache-2.0",
+		Description: "Google Gemini CLI as an external ACP agent " +
+			"(@google/gemini-cli via npm pack). Enabling the module " +
+			"materializes an agents.list entry (agent id \"gemini-cli\"); " +
+			"delegate tasks to it like any ACP agent. Requires Node.js/npm " +
+			"on PATH at install time.",
+		// No Platforms restriction: the package is a Node script; npm is
+		// the precondition, not the OS.
+		Install: InstallSpec{
+			Method:      "npm",
+			NpmPackage:  "@google/gemini-cli",
+			Binary:      "gemini",
+			TagTemplate: "{version}",
+			Releases: []ReleasePin{
+				{
+					Version: "0.72.0",
+					// dist.integrity of @google/gemini-cli@0.72.0.
+					NpmIntegrity: "sha512-xPmxRGr5Aur4/Kru8qdLNYxpXgc68UcHeQiu4Kt96HqH+5SMU32ND66tZCtgTkYeCC2uKrGP6MzIepOk/yl5ww==",
+				},
+			},
+		},
+		ConfigFields: []ConfigField{
+			{
+				Key:      "api_key",
+				Label:    "Gemini API key (mapped to GEMINI_API_KEY at ACP spawn — never stored in agents.list)",
+				Secret:   true,
+				Required: true,
+			},
+		},
+		Provides: []ProvideSpec{
+			{
+				Type:    ProvideACPAgent,
+				AgentID: "gemini-cli",
+				Command: []string{"node", "{module_dir}/{version}/package/bundle/gemini.js", "--acp"},
+				Env:     map[string]string{"GEMINI_API_KEY": "{api_key}"},
+				Runtime: "exec",
+			},
+		},
+		Notes: "npm-pack install: `npm pack @google/gemini-cli@<pin>` → " +
+			"dist.integrity sha512 verify → extract under <id>/<version>/. " +
+			"Enabling materializes agents.list gemini-cli (generated_by " +
+			"marker; disable/uninstall removes it; a foreign same-id " +
+			"binding fails closed). api_key is a module secret resolved " +
+			"into GEMINI_API_KEY at spawn via acp env_secrets — it never " +
+			"persists in config.json. The binding runs `node …/gemini.js " +
+			"--acp` (upstream ACP mode).",
 	},
 }
 

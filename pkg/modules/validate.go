@@ -96,6 +96,18 @@ func ValidateConfig(cfg *config.Config, lookup func(string) (ModuleSpec, bool)) 
 		if err := ValidateProtocols(id, spec.Protocols); err != nil {
 			errs = append(errs, err.Error())
 		}
+		for _, p := range spec.Provides {
+			if p.Type == ProvideACPAgent {
+				if strings.TrimSpace(p.AgentID) == "" {
+					errs = append(errs, fmt.Sprintf(
+						"modules.%s: provides.acp_agent requires agent_id", id))
+				}
+				if len(p.Command) == 0 {
+					errs = append(errs, fmt.Sprintf(
+						"modules.%s: provides.acp_agent %q requires command", id, p.AgentID))
+				}
+			}
+		}
 		for k := range mc.Fields {
 			f, ok := spec.Field(k)
 			if !ok {
