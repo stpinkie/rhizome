@@ -2463,6 +2463,36 @@ type ModulesConfig map[string]ModuleConfig
 type ModuleIndexConfig struct {
 	Enabled bool   `json:"enabled,omitempty"`
 	URL     string `json:"url,omitempty"` // HTTPS base URL serving catalog.json{,.sig}
+	// Indexes federates additional signed catalogs (v0.20.0 Track 176).
+	// When set it replaces the singular URL form — URL alone maps to a
+	// single first-party index for backward compatibility. Each entry's
+	// Pubkey is an inline base64 Ed25519 key; empty means the baked-in
+	// release key (first-party only — third-party indexes must pin their
+	// own key inline).
+	Indexes []ModuleIndexEntry `json:"indexes,omitempty"`
+}
+
+// ModuleIndexEntry is one federated module catalog source.
+type ModuleIndexEntry struct {
+	Name   string `json:"name"`
+	URL    string `json:"url"`    // HTTPS base URL serving catalog.json{,.sig}
+	Pubkey string `json:"pubkey"` // base64 Ed25519; empty = baked-in release key
+}
+
+// EffectiveIndexes returns the configured index list: Indexes when set,
+// else the singular URL as one unnamed (first-party) entry. Disabled
+// config returns nil.
+func (c ModuleIndexConfig) EffectiveIndexes() []ModuleIndexEntry {
+	if !c.Enabled {
+		return nil
+	}
+	if len(c.Indexes) > 0 {
+		return c.Indexes
+	}
+	if strings.TrimSpace(c.URL) == "" {
+		return nil
+	}
+	return []ModuleIndexEntry{{Name: "default", URL: c.URL}}
 }
 
 // UnmarshalYAML overlays secrets from .security.yml onto existing entries.

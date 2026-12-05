@@ -84,6 +84,7 @@ func NewModuleCommand() *cobra.Command {
 		newVerifyCommand(),
 		newCatalogCommand(),
 		newCatalogKeygenCommand(),
+		newIndexCommand(),
 	)
 	return cmd
 }
@@ -696,6 +697,76 @@ func newValidateCommand() *cobra.Command {
 				fatal(err)
 			}
 			fmt.Fprintln(w, "Module configuration OK")
+		},
+	}
+}
+
+func newIndexCommand() *cobra.Command {
+	cmd := &cobra.Command{
+		Use:   "index",
+		Short: "Manage federated module catalog indexes",
+	}
+	cmd.AddCommand(newIndexListCommand(), newIndexRefreshCommand())
+	return cmd
+}
+
+func newIndexListCommand() *cobra.Command {
+	var asJSON bool
+	cmd := &cobra.Command{
+		Use:   "list",
+		Short: "List configured module catalog indexes and cache state",
+		Args:  cobra.NoArgs,
+		Run: func(cmd *cobra.Command, _ []string) {
+			w := cmd.OutOrStdout()
+			mgr, err := manager()
+			if err != nil {
+				fatal(err)
+			}
+			infos := mgr.ListIndexes()
+			if asJSON {
+				printJSON(w, infos)
+				return
+			}
+			if len(infos) == 0 {
+				fmt.Fprintln(w, "No module indexes configured (module_index.enabled / module_index.indexes).")
+				return
+			}
+			fmt.Fprintf(w, "%-16s %-10s %-8s %s\n", "NAME", "KEY", "CACHED", "URL")
+			for _, i := range infos {
+				cached := ""
+				if i.Cached {
+					cached = fmt.Sprintf("yes (%d)", i.Modules)
+				}
+				fmt.Fprintf(w, "%-16s %-10s %-8s %s\n", i.Name, i.Pubkey, cached, i.URL)
+			}
+		},
+	}
+	cmd.Flags().BoolVar(&asJSON, "json", false, "Print as JSON")
+	return cmd
+}
+
+func newIndexRefreshCommand() *cobra.Command {
+	return &cobra.Command{
+		Use:   "refresh [index-name]",
+		Short: "Drop cached catalog indexes (all when no name given); next lookup refetches and re-verifies",
+		Args:  cobra.MaximumNArgs(1),
+		Run: func(cmd *cobra.Command, args []string) {
+			name := ""
+			if len(args) == 1 {
+				name = args[0]
+			}
+			mgr, err := manager()
+			if err != nil {
+				fatal(err)
+			}
+			if err := mgr.RefreshIndex(name); err != nil {
+				fatal(err)
+			}
+			if name == "" {
+				fmt.Fprintln(cmd.OutOrStdout(), "Catalog index caches cleared.")
+			} else {
+				fmt.Fprintf(cmd.OutOrStdout(), "Catalog index %q cache cleared.\n", name)
+			}
 		},
 	}
 }

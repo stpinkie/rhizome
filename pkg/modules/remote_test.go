@@ -141,15 +141,15 @@ func TestRemoteCatalogMerge(t *testing.T) {
 		t.Fatalf("embedded-mod resolved to (%q, %q)", spec.Name, src)
 	}
 	spec, src, ok = mgr.lookupSpec("remote-mod")
-	if !ok || src != "remote" || spec.Name != "remote-mod remote" {
+	if !ok || src != "index:default" || spec.Name != "remote-mod remote" {
 		t.Fatalf("remote-mod resolved to (%q, %q)", spec.Name, src)
 	}
 	info, err := mgr.Info("remote-mod")
 	if err != nil {
 		t.Fatal(err)
 	}
-	if info.Source != "remote" {
-		t.Fatalf("Info.Source = %q, want remote", info.Source)
+	if info.Source != "index:default" {
+		t.Fatalf("Info.Source = %q, want index:default", info.Source)
 	}
 }
 
@@ -403,5 +403,83 @@ func TestParseCatalogEnvelopeSchemaGate(t *testing.T) {
 	}})
 	if _, err := parseCatalogEnvelope(dup); err == nil || !strings.Contains(err.Error(), "twice") {
 		t.Fatalf("duplicate ids accepted: %v", err)
+	}
+}
+
+func TestFederatedIndexesMerge(t *testing.T) {
+	// First-party index signed with the (stubbed) release key.
+	releaseSeed := stubCatalogKey(t)
+	first := []ModuleSpec{
+		remoteTestSpec("mod-a"),
+		remoteTestSpec("mod-shared"),
+	}
+	srvFirst, _ := catalogServer(t, first, releaseSeed, false)
+
+	// Third-party index with its own inline keypair; overlaps mod-shared
+	// and adds mod-b. Configured second → must lose the collision.
+	pub3, seed3, err := sigverify.GenerateKeypair()
+	if err != nil {
+		t.Fatal(err)
+	}
+	third := []ModuleSpec{
+		remoteTestSpec("mod-shared"),
+		remoteTestSpec("mod-b"),
+	}
+	srvThird, _ := catalogServer(t, third, seed3, false)
+
+	// A bad-signature index contributes nothing and doesn't block others.
+	_, badSeed, _ := sigverify.GenerateKeypair()
+	srvBad, _ := catalogServer(t, []ModuleSpec{remoteTestSpec("mod-evil")}, badSeed, true)
+
+	cfg := &config.Config{ModuleIndex: config.ModuleIndexConfig{
+		Enabled: true,
+		Indexes: []config.ModuleIndexEntry{
+			{Name: "first", URL: srvFirst.URL},
+			{Name: "third", URL: srvThird.URL, Pubkey: pub3},
+			{Name: "bad", URL: srvBad.URL, Pubkey: pub3},
+		},
+	}}
+	mgr, _, _ := newTestManager(t, cfg)
+
+	spec, src, ok := mgr.lookupSpec("mod-a")
+	if !ok || src != "index:first" {
+		t.Fatalf("mod-a = (%q,%v)", src, ok)
+	}
+	_ = spec
+	spec, src, ok = mgr.lookupSpec("mod-b")
+	if !ok || src != "index:third" || spec.Name != "mod-b remote" {
+		t.Fatalf("mod-b = (%q,%q,%v)", spec.Name, src, ok)
+	}
+	// First-wins: mod-shared resolves to the earlier index's entry.
+	_, src, ok = mgr.lookupSpec("mod-shared")
+	if !ok || src != "index:first" {
+		t.Fatalf("mod-shared = (%q,%v)", src, ok)
+	}
+	if _, _, ok := mgr.lookupSpec("mod-evil"); ok {
+		t.Fatal("bad-signature index leaked a module")
+	}
+
+	infos := mgr.ListIndexes()
+	if len(infos) != 3 {
+		t.Fatalf("ListIndexes = %v", infos)
+	}
+	if infos[0].Pubkey != "builtin" || infos[1].Pubkey != pub3 {
+		t.Fatalf("pubkey reporting wrong: %+v", infos)
+	}
+}
+
+func TestModuleIndexURLBackCompat(t *testing.T) {
+	seed := stubCatalogKey(t)
+	srv, _ := catalogServer(t, []ModuleSpec{remoteTestSpec("mod-x")}, seed, false)
+	cfg := &config.Config{ModuleIndex: config.ModuleIndexConfig{
+		Enabled: true, URL: srv.URL,
+	}}
+	entries := cfg.ModuleIndex.EffectiveIndexes()
+	if len(entries) != 1 || entries[0].Name != "default" || entries[0].URL != srv.URL {
+		t.Fatalf("EffectiveIndexes = %+v", entries)
+	}
+	mgr, _, _ := newTestManager(t, cfg)
+	if _, src, ok := mgr.lookupSpec("mod-x"); !ok || src != "index:default" {
+		t.Fatalf("back-compat lookup failed: %q %v", src, ok)
 	}
 }
