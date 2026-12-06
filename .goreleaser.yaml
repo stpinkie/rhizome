@@ -156,7 +156,6 @@ dockers_v2:
       - 'docker.io/{{ if isEnvSet "DOCKERHUB_IMAGE_NAME" }}{{ .Env.DOCKERHUB_IMAGE_NAME }}{{ else }}stpinkie/rhizome{{ end }}'
     tags:
       - '{{ if isEnvSet "NIGHTLY_BUILD" }}nightly{{ else }}{{ .Tag }}{{ end }}'
-      - '{{ if isEnvSet "NIGHTLY_BUILD" }}nightly{{ else }}latest{{ end }}'
     platforms:
       - linux/amd64
       - linux/arm64
@@ -172,7 +171,6 @@ dockers_v2:
       - 'docker.io/{{ if isEnvSet "DOCKERHUB_IMAGE_NAME" }}{{ .Env.DOCKERHUB_IMAGE_NAME }}{{ else }}stpinkie/rhizome{{ end }}'
     tags:
       - '{{ if isEnvSet "NIGHTLY_BUILD" }}nightly-launcher{{ else }}{{ .Tag }}-launcher{{ end }}'
-      - '{{ if isEnvSet "NIGHTLY_BUILD" }}nightly-launcher{{ else }}launcher{{ end }}'
     platforms:
       - linux/amd64
       - linux/arm64
